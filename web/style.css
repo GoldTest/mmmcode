@@ -338,12 +338,23 @@ main {
 .cards > * { min-width: 0; }
 /* 账号列表：**一个账号占满一整行**（单行紧凑条目，高信息密度）。 */
 .cards-account {
+  /* 行高 --acc-row-h 由 app.js 实测写入（见 syncAccountRowHeight）。
+     为什么不给固定值：账号卡片的高度是**内容决定**的 ——
+     标签换行、窄屏时操作区换到第二行，行高都会变，
+     写死一个 px 会在不同宽度下算错「6.5 行到底是多少像素」。 */
+  --acc-row-h: 54px;      /* 兜底值：脚本还没跑起来时先用这个接近实际的数 */
+  --acc-gap: 6px;
   grid-template-columns: minmax(0, 1fr);
   align-items: stretch;
-  max-height: min(74vh, 820px);
+  /* 可视高度 = **6.5 个单账号**（6 个整行 + 第 7 行的半行）。
+     算式：6.5 行高 + 行间的 6 段 gap + 容器上下内边距。
+     为什么不再叠一层 vh 上限：行高是**实测**的，窄屏下卡片自己会变高
+     （容器查询把操作区换到第二行），6.5 行照样是 6.5 个账号；
+     而写死的 vh 会在某些宽度下把可视区压到不足 6.5 个 —— 规则就废了。 */
+  max-height: calc(var(--acc-row-h) * 6.5 + var(--acc-gap) * 6 + var(--sp-3) * 2);
   overflow-y: auto;
   overflow-x: hidden;
-  gap: 6px;
+  gap: var(--acc-gap);
   padding: var(--sp-3) var(--sp-4);
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;

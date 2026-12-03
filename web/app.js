@@ -493,6 +493,9 @@ $$('.tab-btn').forEach((btn) => {
       loadModels();
     } else if (target === 'tab-insights') {
       loadInsights();
+    } else if (target === 'tab-accounts') {
+      /* 面板在隐藏状态下量不到高度（量到 0）—— 切回账号页要重新量一次。 */
+      syncAccountRowHeight($('#account-list'));
     }
   });
 });
@@ -708,6 +711,64 @@ function renderAccounts() {
   }
 
   initAccountDragSort(list);
+  syncAccountRowHeight(list);
+  observeAccountRowHeight(list);
+}
+
+/* ───────────────────────── 账号列表可视高度（6.5 个账号） ───────────────────────── */
+
+/** 账号列表的宽度监听器：只装一个，装在列表容器上（容器不会被重建）。 */
+let accountRowObserver = null;
+
+/**
+ * 把「可视 6.5 个账号」翻译成像素：量账号卡的真实高度，写进 CSS 变量
+ * --acc-row-h，容器的 max-height 由 CSS 用它算出来（见 style.css）。
+ *
+ * 为什么必须量而不是写死：账号卡的高度是**内容决定**的 ——
+ * 标签换行、窄屏时操作区换到第二行，行高都会变。写死一个 px 的话，
+ * 「6.5 个账号」在不同宽度下会变成不同的账号数量。
+ *
+ * 为什么取所有卡的**平均**高度而不是第一张：卡高会因为标签多而换行变高，
+ * 第一张卡只是「排在最前的那一个」，未必典型；平均值才代表「一个普通账号」。
+ */
+function syncAccountRowHeight(list) {
+  const cards = list.querySelectorAll('.card-cell > .card-account');
+  if (!cards.length) return;
+  let sum = 0;
+  let n = 0;
+  for (const card of cards) {
+    const h = card.getBoundingClientRect().height;
+    /* 容器当前不可见（切到别的 Tab）时量到 0 —— 这时保持上次的值不动，
+       等切回来时由 Tab 切换逻辑重新量。 */
+    if (!h) return;
+    sum += h;
+    n += 1;
+  }
+  const rowH = Math.round((sum / n) * 100) / 100;
+  /* 值没变就别再写 —— 少一次样式失效，也免得滚动条出现/消失
+     引起的亚像素抖动被写进内联样式。 */
+  if (list.style.getPropertyValue('--acc-row-h') === `${rowH}px`) return;
+  list.style.setProperty('--acc-row-h', `${rowH}px`);
+}
+
+/**
+ * 监听列表宽度变化 → 重新量行高。
+ *
+ * 为什么盯宽度而不是高度：--acc-row-h 变了会反过来改变容器高度，
+ * 用高度做触发条件会自己触发自己（死循环）。
+ */
+function observeAccountRowHeight(list) {
+  if (accountRowObserver || typeof ResizeObserver === 'undefined') return;
+  let lastW = list.clientWidth;
+  accountRowObserver = new ResizeObserver(() => {
+    const w = list.clientWidth;
+    /* 取整再比：滚动条出现/消失会带来 1px 级的抖动，
+       不取整会让观察器反复触发。 */
+    if (Math.round(w) === Math.round(lastW)) return;
+    lastW = w;
+    syncAccountRowHeight(list);
+  });
+  accountRowObserver.observe(list);
 }
 
 function formatProbeMetric(p) {
@@ -2791,7 +2852,7 @@ function renderSystemInfo() {
   const c = state.config || {};
   const kv = $('#system-info-kv');
   kv.innerHTML = `
-    <dt>项目版本</dt><dd><b>v${escapeHtml(c.version || '0.10.0')}</b></dd>
+    <dt>项目版本</dt><dd><b>v${escapeHtml(c.version || '0.10.1')}</b></dd>
     <dt>管理密钥文件</dt><dd><code>${escapeHtml(c.adminKeyPath || '—')}</code></dd>
     <dt>反代入站密钥</dt><dd><code>${escapeHtml(c.apiKeyMasked || '—')}</code></dd>
     <dt>账号池状态</dt><dd>已注册 ${c.accounts || 0} 个账号，可用 ${c.available || 0} 个</dd>`;
