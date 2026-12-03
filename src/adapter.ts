@@ -71,14 +71,32 @@ export function resolveAdapterBaseUrl(opts: { baseUrl?: string; region?: Minimax
 }
 
 /**
- * MiniMax 内置模型清单 —— **仅作回落**（v0.3.5 起）。
+ * MiniMax 内置模型清单 —— **回落基线 + 灰度候选**。
+ *
+ * 两条用途：
+ *   ① 上游清单拉不到时的回落清单 —— 清单在启动路径上，绝不能因为上游抖动而空输出；
+ *   ② **灰度候选** —— 上游还没挂上、但我们想先试的型号（如 M4）。
+ *      合并后（`mergeModelCatalog`）上游一旦真拉到同名模型，内置条目自动让位。
+ *
+ * 为什么 displayName 由 id 派生、而不是抄上游的 `name`：
+ * 上游 `name` 与 `id` 常年对不上（id 是 `MiniMax-M3.1-Flash`、`name` 是 `M3.1-Flash`），
+ * 照抄会让「真拉」与「回落」两态显示成两个名字，用户以为是两个模型。
  */
 export const MINIMAX_MODELS: ModelEntry[] = [
   { id: 'MiniMax-M3', displayName: 'MiniMax M3' },
-  { id: 'MiniMax-M3.1-Flash-Preview', displayName: 'MiniMax M3.1 Flash Preview' },
-  { id: 'MiniMax-M2.7', displayName: 'MiniMax M2.7' },
-  { id: 'MiniMax-M2.7-highspeed', displayName: 'MiniMax M2.7 Highspeed' },
+  { id: 'MiniMax-M3.1-Flash', displayName: 'MiniMax M3.1 Flash' },
+  /* M4 尚未正式上线 —— 先作为灰度候选放进清单；上游一旦挂上就自动转成「上游已确认」。 */
+  { id: 'MiniMax-M4', displayName: 'MiniMax M4', tag: '灰度' },
 ];
+
+/**
+ * 已下线的模型 —— **上游 whitelist 里还挂着，但实际已不可用**。
+ *
+ * 为什么要有它：上游的 whitelist 是「允许列表」，清理总是滞后于真实下线；
+ * 直接照搬会把 M2.7 这类死模型塞回清单，客户端照着选就是 404/400。
+ * 上游把 whitelist 清干净之后，这条即可删掉。
+ */
+export const RETIRED_MODEL_IDS = new Set<string>(['MiniMax-M2.7', 'MiniMax-M2.7-highspeed']);
 
 /** 清单端点（相对 baseUrl）。与 chat 端点不同前缀。 */
 export const MODELS_PATH = '/mavis/api/v1/models';
@@ -86,20 +104,48 @@ export const MODELS_PATH = '/mavis/api/v1/models';
 /** 拉取超时：清单是启动路径上的调用，不能拖慢 `mmcode serve`。 */
 const MODELS_TIMEOUT_MS = 8_000;
 
+/** 模型来源：`upstream` = 上游清单真拉到的；`builtin` = 本地内置（回落基线 / 灰度候选）。 */
+export type ModelSource = 'upstream' | 'builtin';
+
+/** 带来源标记的模型条目 —— 管理页据此区分「真拉」与「内置」。 */
+export interface ModelInfo extends ModelEntry {
+  source?: ModelSource;
+}
+
+/** 模型清单 + 来源 —— `source` 描述的是**整份清单**的来路。 */
+export interface ModelCatalog {
+  models: ModelInfo[];
+  /** `upstream` = 上游清单拉取成功；`builtin` = 上游不可达，用的是内置回落清单。 */
+  source: ModelSource;
+}
+
 /** 上游清单响应（只取我们需要的字段，其余忽略）。 */
 interface MinimaxCatalogResponse {
   providers?: Array<{
     providerId?: string;
-    config?: { models?: Record<string, { name?: string }> };
+    config?: {
+      models?: Record<string, { name?: string }>;
+      /** 上游允许的模型 id 列表 —— 新型号常先加进这里，再补 `models` 元数据。 */
+      whitelist?: string[];
+    };
   }>;
+}
+
+/** 由 id 兜底出人看的名字：`MiniMax-M3.1-Flash` → `MiniMax M3.1 Flash`。 */
+function displayNameFromId(id: string): string {
+  if (!id.startsWith('MiniMax-')) return id;
+  return `MiniMax ${id.slice('MiniMax-'.length).replace(/-/g, ' ')}`;
 }
 
 /**
  * 拉上游真清单。失败 / 结构不符 / 空清单 → 返回 null（调用方回落内置清单）。
  *
  * **不带 access token**：实测该端点无需鉴权（带假 token 反而 401）。
+ *
+ * 读两处：`config.models`（已定义模型，带元数据）与 `config.whitelist`（允许列表）。
+ * 只读前者会漏掉「刚进 whitelist、还没补元数据」的型号 —— 新型号就是这么冒出来的。
  */
-export async function pullMinimaxModels(baseUrl: string): Promise<ModelEntry[] | null> {
+export async function pullMinimaxModels(baseUrl: string): Promise<ModelInfo[] | null> {
   try {
     const res = await fetch(`${baseUrl.replace(/\/+$/, '')}${MODELS_PATH}`, {
       headers: { accept: 'application/json' },
@@ -107,18 +153,57 @@ export async function pullMinimaxModels(baseUrl: string): Promise<ModelEntry[] |
     });
     if (!res.ok) return null;
     const body = (await res.json()) as MinimaxCatalogResponse;
-    const models = body.providers?.find((p) => p.providerId === 'minimax')?.config?.models;
-    if (!models || typeof models !== 'object') return null;
-    const entries = Object.entries(models)
-      .filter(([id]) => typeof id === 'string' && id.length > 0)
-      .map(([id, m]) => ({
-        id,
-        displayName: typeof m?.name === 'string' && m.name ? `MiniMax ${m.name}` : id,
-      }));
-    return entries.length > 0 ? entries : null;
+    const config = body.providers?.find((p) => p.providerId === 'minimax')?.config;
+    const defined = config?.models;
+    if (!defined || typeof defined !== 'object') return null;
+
+    const entries: ModelInfo[] = [];
+    const seen = new Set<string>();
+
+    /* ① 已定义模型（带元数据的那批） */
+    for (const id of Object.keys(defined)) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      entries.push({ id, displayName: displayNameFromId(id), source: 'upstream' });
+    }
+
+    /* ② whitelist 里「已允许、但还没给元数据」的型号 */
+    for (const id of config?.whitelist ?? []) {
+      if (typeof id !== 'string' || !id || seen.has(id)) continue;
+      seen.add(id);
+      entries.push({ id, displayName: displayNameFromId(id), source: 'upstream' });
+    }
+
+    /* ③ 剔掉已下线的死模型（上游 whitelist 清理滞后于真实下线） */
+    const alive = entries.filter((e) => !RETIRED_MODEL_IDS.has(e.id));
+    return alive.length > 0 ? alive : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * 合并上游清单与内置清单。
+ *
+ * 上游拉到了 → 以它为准，内置里**上游没提到**的条目补在后面（灰度候选靠这个露头）；
+ * 上游拉不到 → 整份回落内置清单，每条都标 `builtin`。
+ */
+export function mergeModelCatalog(
+  pulled: ModelInfo[] | null,
+  builtin: ModelEntry[] = MINIMAX_MODELS,
+): ModelCatalog {
+  const alive = builtin.filter((m) => !RETIRED_MODEL_IDS.has(m.id));
+  if (!pulled) {
+    return {
+      source: 'builtin',
+      models: alive.map((m) => ({ ...m, source: 'builtin' as const })),
+    };
+  }
+  const seen = new Set(pulled.map((m) => m.id));
+  const extras: ModelInfo[] = alive
+    .filter((m) => !seen.has(m.id))
+    .map((m) => ({ ...m, source: 'builtin' as const }));
+  return { source: 'upstream', models: [...pulled, ...extras] };
 }
 
 /** 轮询进度行 —— 用 `\r` 覆盖同一行，不刷屏。 */
@@ -164,6 +249,13 @@ export interface AnthropicInboundHeaders {
 
 /** 扩展后的 MiniMax Code 适配器契约（含原生 Anthropic messages 与 count_tokens）。 */
 export interface MmcodeAdapter extends Adapter {
+  /**
+   * 模型清单（带来源标记）—— 管理页用它区分「上游真拉」与「内置回落 / 灰度候选」。
+   *
+   * 为什么单独开一个钩子而不是让 `listModels` 直接返回：core 的 `Adapter` 契约把
+   * 清单形状钉死成 `ModelEntry[]`，塞不进来源信息；硬改会破坏 core 兼容性。
+   */
+  modelCatalog(): Promise<ModelCatalog>;
   messages(
     body: Record<string, unknown>,
     signal: AbortSignal,
@@ -233,6 +325,20 @@ export function createMmcodeAdapter(opts: MmcodeAdapterOptions = {}): MmcodeAdap
       throw new CredentialError(`没有账号 [${name}] —— 先用 \`mmcode accounts\` 看有哪些`);
     }
     return fallbackAccount();
+  };
+
+  /**
+   * 模型清单（带来源）—— 真拉上游清单，拉不到就回落内置。
+   *
+   * 注意这里**不带 token**：上游清单端点匿名可读，带假 token 反而 401。
+   * 也因此它探的是「该区域的模型目录」，而不是「某个账号能不能用这些模型」。
+   */
+  const modelCatalog = async (): Promise<ModelCatalog> => {
+    const account = fallbackAccount();
+    const baseUrl = account
+      ? baseUrlFor(account)
+      : opts.baseUrl?.replace(/\/+$/, '') ?? getAgentBase(resolveRegion(opts.region));
+    return mergeModelCatalog(await pullMinimaxModels(baseUrl));
   };
 
   /**
@@ -650,12 +756,10 @@ export function createMmcodeAdapter(opts: MmcodeAdapterOptions = {}): MmcodeAdap
       }
     },
 
-    async listModels(): Promise<ModelEntry[]> {
-      const account = fallbackAccount();
-      const baseUrl = account
-        ? baseUrlFor(account)
-        : opts.baseUrl?.replace(/\/+$/, '') ?? getAgentBase(resolveRegion(opts.region));
-      return (await pullMinimaxModels(baseUrl)) ?? MINIMAX_MODELS;
+    modelCatalog,
+
+    async listModels(): Promise<ModelInfo[]> {
+      return (await modelCatalog()).models;
     },
 
     async doctorChecks() {

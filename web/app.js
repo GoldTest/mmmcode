@@ -25,6 +25,8 @@ const state = {
   config: null,
   keys: [],
   models: [],
+  /** 模型清单来源：'upstream' = 上游真拉；'builtin' = 内置回落清单。 */
+  modelSource: 'builtin',
   schedulerStatus: null,
   requestStats: null,
   requests: [],
@@ -2505,7 +2507,13 @@ $('#btn-ping-upstream').addEventListener('click', async (btn) => {
   try {
     const res = await api('/admin/api/proxy/models');
     const latency = Date.now() - start;
-    toast(`上游连通正常！端到端延迟: ${latency} ms（获取到 ${res.models?.length ?? 0} 个模型）`, 'ok');
+    /* 清单接口永远返回 200 —— 拉不到上游时它回落内置清单。
+       所以「连上了」不能只看 HTTP 码，得看清单来源。 */
+    if (res.source === 'upstream') {
+      toast(`上游连通正常！端到端延迟: ${latency} ms（获取到 ${res.models?.length ?? 0} 个模型）`, 'ok');
+    } else {
+      toast(`上游清单拉取失败（${latency} ms）—— 显示的是本地内置回落清单`, 'err');
+    }
   } catch (err) {
     toast('上游连接测试失败：' + err.message, 'err');
   } finally {
@@ -2518,6 +2526,7 @@ async function loadModels() {
   try {
     const res = await api('/admin/api/proxy/models');
     state.models = res.models || [];
+    state.modelSource = res.source || 'builtin';
     renderModels();
   } catch {
     // 忽略
@@ -2527,25 +2536,41 @@ async function loadModels() {
 function renderModels() {
   const container = $('#proxy-models-list');
   const select = $('#test-model-select');
+  const sourceBox = $('#proxy-models-source');
   container.innerHTML = '';
   select.innerHTML = '';
 
+  /* 清单来源提示 —— 上游真拉与内置回落必须说清楚：
+     回落清单里的模型未必上游还认（上游抖动/改结构时就会回落）。 */
+  if (sourceBox) {
+    const upstream = state.modelSource === 'upstream';
+    sourceBox.innerHTML = upstream
+      ? `<span class="text-ok">✓ 已从上游拉取</span> · 共 ${state.models.length} 个模型`
+      : `<span class="text-warn">⚠ 上游清单拉取失败</span> · 下面是本地内置回落清单，不保证上游都还可用`;
+  }
+
   for (const m of state.models) {
+    const label = m.tag ? `${m.displayName || m.id}（${m.tag}）` : m.displayName || m.id;
     const tag = document.createElement('span');
-    tag.className = 'tag ok';
-    tag.textContent = m.displayName || m.id;
+    /* 内置条目走 warn 色 —— 它要么来自回落清单，要么是上游还没确认的灰度候选。 */
+    tag.className = m.source === 'upstream' ? 'tag ok' : 'tag warn';
+    tag.textContent = label;
     container.appendChild(tag);
 
     const opt = document.createElement('option');
     opt.value = m.id;
-    opt.textContent = m.displayName || m.id;
+    opt.textContent = label;
     select.appendChild(opt);
   }
 }
 
 $('#btn-reload-models').addEventListener('click', async () => {
   await loadModels();
-  toast('模型清单已从上游同步刷新', 'ok');
+  if (state.modelSource === 'upstream') {
+    toast(`模型清单已从上游同步刷新（${state.models.length} 个）`, 'ok');
+  } else {
+    toast('上游清单拉取失败 —— 显示的是本地内置回落清单', 'err');
+  }
 });
 
 // 在线快速测试
@@ -2888,7 +2913,7 @@ function renderSystemInfo() {
   const c = state.config || {};
   const kv = $('#system-info-kv');
   kv.innerHTML = `
-    <dt>项目版本</dt><dd><b>v${escapeHtml(c.version || '0.11.0')}</b></dd>
+    <dt>项目版本</dt><dd><b>v${escapeHtml(c.version || '0.11.1')}</b></dd>
     <dt>管理密钥文件</dt><dd><code>${escapeHtml(c.adminKeyPath || '—')}</code></dd>
     <dt>反代入站密钥</dt><dd><code>${escapeHtml(c.apiKeyMasked || '—')}</code></dd>
     <dt>账号池状态</dt><dd>已注册 ${c.accounts || 0} 个账号，可用 ${c.available || 0} 个</dd>`;

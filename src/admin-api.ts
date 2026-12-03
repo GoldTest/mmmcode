@@ -38,7 +38,7 @@
  *   POST   /admin/api/admin-key          { newKey } → 改管理密钥（改完所有旧会话失效）
  *   GET    /admin/api/proxy               反代运行状态
  *   POST   /admin/api/proxy/reset-cooldown  { name? } → 解除冷却（不带 name = 全员）
- *   GET    /admin/api/proxy/models        拉取上游模型列表
+ *   GET    /admin/api/proxy/models        拉取上游模型列表（带来源：upstream=真拉 / builtin=回落）
  *   POST   /admin/api/proxy/test          { model?, prompt? } → 在线调试
  *   GET    /admin/api/requests            请求日志列表（?source/status/model/account/search + 分页）
  *   GET    /admin/api/requests/:id        单条请求详情
@@ -777,8 +777,13 @@ export function createAdminApi(ctx: AdminApiContext): (req: IncomingMessage, res
 
       /* ── 反代：拉取模型列表 ── */
       if (route === 'proxy/models' && method === 'GET') {
-        const models = (await ctx.adapter.listModels?.()) ?? [];
-        sendJson(res, 200, { models });
+        /* 带来源标记：管理页要能区分「上游真拉」与「内置回落」——
+           否则上游挂了也会显示成「已从上游同步刷新」，用户被误导。 */
+        const catalog =
+          'modelCatalog' in ctx.adapter
+            ? await ctx.adapter.modelCatalog()
+            : { source: 'builtin' as const, models: (await ctx.adapter.listModels?.()) ?? [] };
+        sendJson(res, 200, catalog);
         return true;
       }
 

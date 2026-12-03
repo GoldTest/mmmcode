@@ -293,7 +293,9 @@ export function createProxyHandler(
           id: m.id,
           type: 'model',
           object: 'model',
-          display_name: m.displayName ?? m.id,
+          /* 灰度候选（上游还没确认的型号）在 display_name 上标出来 ——
+             客户端的模型选择器里能看见，别让人稀里糊涂选了个还没上线的型号。 */
+          display_name: m.tag ? `${m.displayName ?? m.id}（${m.tag}）` : (m.displayName ?? m.id),
           owned_by: adapter.command,
           created: 0,
         })),

@@ -1,31 +1,47 @@
 /**
- * 模型清单测试（v0.3.5：改真拉取）。
+ * 模型清单测试（v0.3.5：改真拉取；v0.12.0：加来源标记 + whitelist 合并 + 退役模型过滤）。
  *
- * 守两件事：
+ * 守四件事：
  *   ① 真拉取 `/mavis/api/v1/models` 能解析上游形状（`providers[].config.models`）；
- *   ② 任何失败形态（网络错 / 非 2xx / 结构与预期不符 / 空清单）都**回落内置清单**
+ *   ② `config.whitelist` 里「已允许但没给元数据」的型号也要进清单 —— 新型号先加 whitelist；
+ *   ③ 已下线的型号（M2.7 系列）要被剔掉 —— 上游 whitelist 清理滞后于真实下线；
+ *   ④ 任何失败形态（网络错 / 非 2xx / 结构与预期不符 / 空清单）都**回落内置清单**
  *      —— 清单是启动路径，绝不能因为上游抖动而让 `mmcode models` 空输出。
  *
  * 用假 fetch，不触碰真实上游。
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MINIMAX_MODELS, MODELS_PATH, pullMinimaxModels } from './adapter.js';
+import {
+  MINIMAX_MODELS,
+  MODELS_PATH,
+  RETIRED_MODEL_IDS,
+  mergeModelCatalog,
+  pullMinimaxModels,
+} from './adapter.js';
 
 const BASE = 'https://agent.minimax.cn';
 
-/** 上游真实形状（2026-10-17 实测，已裁剪到我们读的字段）。 */
+/**
+ * 上游真实形状（2026-12-03 实测，已裁剪到我们读的字段）。
+ *
+ * 注意两处「不一致」都是真的：
+ *   · `config.models` 只定义了 2 个型号，`whitelist` 却挂着 4 个（多出来的 M2.7 系列已下线）；
+ *   · `whitelist` 里可以出现**还没写进 `config.models`** 的新型号（M4 灰度就是这么来的）。
+ */
 const upstreamBody = {
-  version: 'x',
-  ttlSeconds: 60,
+  version: '1.0',
+  ttlSeconds: 300,
   providers: [
     {
       providerId: 'minimax',
       config: {
         models: {
-          'MiniMax-M2.7': { name: 'M2.7', reasoning: true, limit: { context: 200000, output: 128000 } },
           'MiniMax-M3': { name: 'M3', reasoning: true, limit: { context: 512000, output: 128000 } },
+          'MiniMax-M3.1-Flash': { name: 'M3.1-Flash', reasoning: true, limit: { context: 512000, output: 128000 } },
         },
+        model_order: ['MiniMax-M3.1-Flash', 'MiniMax-M3'],
+        whitelist: ['MiniMax-M2.7-highspeed', 'MiniMax-M2.7', 'MiniMax-M3', 'MiniMax-M3.1-Flash'],
       },
     },
   ],
@@ -41,12 +57,12 @@ function stubJson(body: unknown, status = 200): void {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('pullMinimaxModels：真拉取', () => {
-  it('★ 解析上游形状 → id + displayName（短名前补 MiniMax 前缀）', async () => {
+  it('★ 解析上游形状 → id + displayName（displayName 由 id 派生，两态显示一致）', async () => {
     stubJson(upstreamBody);
     const models = await pullMinimaxModels(BASE);
     expect(models).toEqual([
-      { id: 'MiniMax-M2.7', displayName: 'MiniMax M2.7' },
-      { id: 'MiniMax-M3', displayName: 'MiniMax M3' },
+      { id: 'MiniMax-M3', displayName: 'MiniMax M3', source: 'upstream' },
+      { id: 'MiniMax-M3.1-Flash', displayName: 'MiniMax M3.1 Flash', source: 'upstream' },
     ]);
   });
 
@@ -69,9 +85,35 @@ describe('pullMinimaxModels：真拉取', () => {
 
   it('baseUrl 末尾带斜杠不产生双斜杠', async () => {
     stubJson(upstreamBody);
-    await pullMinimaxModels(`${BASE}/`);
+    await pullMinimaxModels(BASE + '/');
     const url = (vi.mocked(fetch).mock.calls[0]![0] as unknown) as string;
     expect(url).toBe(`${BASE}${MODELS_PATH}`);
+  });
+
+  it('★ whitelist 里「已允许但没给元数据」的型号也要进清单（新型号先加 whitelist）', async () => {
+    stubJson({
+      providers: [
+        {
+          providerId: 'minimax',
+          config: {
+            models: { 'MiniMax-M3': { name: 'M3' } },
+            whitelist: ['MiniMax-M3', 'MiniMax-M4'],
+          },
+        },
+      ],
+    });
+    const models = await pullMinimaxModels(BASE);
+    expect(models?.map((m) => m.id)).toEqual(['MiniMax-M3', 'MiniMax-M4']);
+    expect(models?.[1].displayName).toBe('MiniMax M4');
+  });
+
+  it('★ 已下线的型号要被剔掉（上游 whitelist 还挂着 M2.7 系列）', async () => {
+    stubJson(upstreamBody);
+    const models = await pullMinimaxModels(BASE);
+    const ids = (models ?? []).map((m) => m.id);
+    expect(ids).not.toContain('MiniMax-M2.7');
+    expect(ids).not.toContain('MiniMax-M2.7-highspeed');
+    expect(ids.every((id) => !RETIRED_MODEL_IDS.has(id))).toBe(true);
   });
 });
 
@@ -107,17 +149,65 @@ describe('pullMinimaxModels：失败一律回落 null（调用方用内置清单
   });
 });
 
-describe('内置清单（回落基线）', () => {
-  it('4 个模型，id 与上游当前一致', () => {
-    expect(MINIMAX_MODELS.map((m) => m.id).sort()).toEqual([
-      'MiniMax-M2.7',
-      'MiniMax-M2.7-highspeed',
-      'MiniMax-M3',
-      'MiniMax-M3.1-Flash-Preview',
+describe('mergeModelCatalog：上游清单 + 内置清单合并', () => {
+  it('★ 上游拉到了 → 以它为准，内置里没被提到的补在后面（灰度候选靠这个露头）', () => {
+    const catalog = mergeModelCatalog([
+      { id: 'MiniMax-M3', displayName: 'MiniMax M3', source: 'upstream' },
+      { id: 'MiniMax-M3.1-Flash', displayName: 'MiniMax M3.1 Flash', source: 'upstream' },
     ]);
+    expect(catalog.source).toBe('upstream');
+    expect(catalog.models.map((m) => m.id)).toEqual(['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M4']);
+    expect(catalog.models[2].source).toBe('builtin');
+    expect(catalog.models[2].tag).toBe('灰度');
+  });
+
+  it('上游已经有同名模型 → 内置条目让位（不重复、不覆盖来源）', () => {
+    const catalog = mergeModelCatalog([
+      { id: 'MiniMax-M3', displayName: 'MiniMax M3', source: 'upstream' },
+      { id: 'MiniMax-M4', displayName: 'MiniMax M4', source: 'upstream' },
+    ]);
+    /* M3 / M4 上游都有 → 内置不再重复；M3.1-Flash 上游没列 → 仍以内置补进来 */
+    expect(catalog.models.map((m) => m.id)).toEqual(['MiniMax-M3', 'MiniMax-M4', 'MiniMax-M3.1-Flash']);
+    expect(catalog.models[1].source).toBe('upstream');
+    /* 上游已确认的型号不该再挂着「灰度」徽标 */
+    expect(catalog.models[1].tag).toBeUndefined();
+    expect(catalog.models[2].source).toBe('builtin');
+  });
+
+  it('★ 上游拉不到 → 整份回落内置清单，且每条都标 builtin', () => {
+    const catalog = mergeModelCatalog(null);
+    expect(catalog.source).toBe('builtin');
+    expect(catalog.models.every((m) => m.source === 'builtin')).toBe(true);
+    expect(catalog.models.map((m) => m.id)).toEqual(MINIMAX_MODELS.map((m) => m.id));
+  });
+
+  it('内置清单里的退役型号也要被剔掉', () => {
+    const catalog = mergeModelCatalog(null, [
+      { id: 'MiniMax-M2.7', displayName: 'MiniMax M2.7' },
+      { id: 'MiniMax-M3', displayName: 'MiniMax M3' },
+    ]);
+    expect(catalog.models.map((m) => m.id)).toEqual(['MiniMax-M3']);
+  });
+});
+
+describe('内置清单（回落基线 + 灰度候选）', () => {
+  it('3 个模型：M3 / M3.1-Flash / M4（灰度）', () => {
+    expect(MINIMAX_MODELS.map((m) => m.id).sort()).toEqual([
+      'MiniMax-M3',
+      'MiniMax-M3.1-Flash',
+      'MiniMax-M4',
+    ]);
+  });
+
+  it('不含已下线的 M2.7 系列', () => {
+    for (const m of MINIMAX_MODELS) expect(RETIRED_MODEL_IDS.has(m.id)).toBe(false);
   });
 
   it('每个都有 displayName（客户端里要能辨认）', () => {
     for (const m of MINIMAX_MODELS) expect(m.displayName).toBeTruthy();
+  });
+
+  it('M4 带「灰度」徽标 —— 提醒用户它还没被上游确认', () => {
+    expect(MINIMAX_MODELS.find((m) => m.id === 'MiniMax-M4')?.tag).toBe('灰度');
   });
 });

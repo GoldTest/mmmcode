@@ -95,7 +95,7 @@ interface ServeReadyInfo {
   port: number;
   key: string;
   credential: { ok: boolean; detail: string; source?: string };
-  models: Array<{ id: string; displayName?: string }>;
+  models: Array<{ id: string; displayName?: string; tag?: string | null; source?: string }>;
 }
 
 /** `mmcode serve` 人读启动横幅（纯 Anthropic 协议，不含 OpenAI 提示）。 */
@@ -118,7 +118,9 @@ function renderServeReady(r: ServeReadyInfo): string {
   if (r.models.length === 0) lines.push('  （暂无 —— 先跑一次 doctor 排查）');
   for (const m of r.models) {
     const hint = m.displayName && m.displayName !== m.id ? `   ${m.displayName}` : '';
-    lines.push(`  ${m.id}${hint}`);
+    /* 灰度候选要标出来 —— 它还没被上游确认，填进客户端可能直接报错。 */
+    const mark = m.tag ? `  [${m.tag}]` : '';
+    lines.push(`  ${m.id}${hint}${mark}`);
   }
   lines.push('');
   lines.push('把上面的「代理地址 + 密钥」填进 Claude Code 或 Anthropic SDK 即可。');
@@ -141,7 +143,12 @@ function renderServeReadyJson(r: ServeReadyInfo): string {
       anthropicBaseUrl: origin,
       key: r.key,
       credential: { ok: r.credential.ok, detail: r.credential.detail, source: r.credential.source ?? null },
-      models: r.models.map((m) => ({ id: m.id, displayName: m.displayName ?? null })),
+      models: r.models.map((m) => ({
+        id: m.id,
+        displayName: m.displayName ?? null,
+        tag: m.tag ?? null,
+        source: m.source ?? null,
+      })),
       endpoints: {
         anthropic: '/v1/messages',
         countTokens: '/v1/messages/count_tokens',

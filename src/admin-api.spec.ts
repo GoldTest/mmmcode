@@ -299,6 +299,9 @@ describe('Admin API: 新增功能路由测试', () => {
       expect(models.status).toBe(200);
       expect(models.body.models.length).toBe(1);
       expect(models.body.models[0].id).toBe('MiniMax-M3');
+      /* 适配器没有 modelCatalog 钩子时只能回落 —— 必须如实标出来，
+         不能让管理页显示成「已从上游同步刷新」。 */
+      expect(models.body.source).toBe('builtin');
     } finally {
       await ctx.close();
     }
@@ -584,6 +587,16 @@ describe('Admin API: 新增功能路由测试', () => {
       async listModels() {
         return [{ id: 'MiniMax-M3', displayName: 'MiniMax M3' }];
       },
+      /* 带来源的清单钩子 —— 管理页靠它区分「上游真拉」与「内置回落」。 */
+      async modelCatalog() {
+        return {
+          source: 'upstream' as const,
+          models: [
+            { id: 'MiniMax-M3', displayName: 'MiniMax M3', source: 'upstream' as const },
+            { id: 'MiniMax-M4', displayName: 'MiniMax M4', tag: '灰度', source: 'builtin' as const },
+          ],
+        };
+      },
       async chat() {
         throw new Error('should not call chat when messages exists');
       },
@@ -640,6 +653,81 @@ describe('Admin API: 新增功能路由测试', () => {
       const data = (await res.json()) as { ok: boolean; response: string };
       expect(data.ok).toBe(true);
       expect(data.response).toBe('Anthropic 原生测试回复');
+    } finally {
+      await new Promise<void>((done) => server.close(() => done()));
+    }
+  });
+
+  it('GET /admin/api/proxy/models 带来源标记（upstream/builtin 一律如实返回）', async () => {
+    const keyFile = ensureAdminKey();
+    const store = new AccountStore({ filePath: join(root, 'accounts-models.json') });
+    const pool = new AccountPool(store);
+    const keys = new KeyRegistry({ filePath: join(root, 'keys-models.json') });
+    const sessions = new SessionStore();
+
+    const adapter = {
+      command: 'mmcode',
+      displayName: 'MiniMax Code',
+      defaultPort: 8788,
+      upstreamLabel: 'test-upstream',
+      loginHint: 'login',
+      async credentialStatus() {
+        return { ok: true, detail: 'ok' };
+      },
+      async login() {},
+      async listModels() {
+        return [];
+      },
+      async modelCatalog() {
+        return {
+          source: 'upstream' as const,
+          models: [
+            { id: 'MiniMax-M3', displayName: 'MiniMax M3', source: 'upstream' as const },
+            { id: 'MiniMax-M4', displayName: 'MiniMax M4', tag: '灰度', source: 'builtin' as const },
+          ],
+        };
+      },
+      async chat() {
+        throw new Error('not used');
+      },
+    };
+
+    const handler = createAdminApi({
+      pool,
+      sessions,
+      adapter,
+      keys,
+      apiKey: 'sk-test',
+      version: '0.5.4',
+      log: () => {},
+      proxyStatus: () => ({ port: 8789, upstream: 'test', accounts: 0, available: 0 }),
+    });
+
+    const server = createServer(async (req, res) => {
+      const handled = await handler(req, res);
+      if (!handled) {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as any).port as number;
+
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/admin/api/proxy/models`, {
+        headers: { 'x-admin-key': keyFile.key },
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        source: string;
+        models: Array<{ id: string; source?: string; tag?: string }>;
+      };
+      /* 上游真拉 → source=upstream；灰度候选仍标 builtin 且带徽标 */
+      expect(body.source).toBe('upstream');
+      expect(body.models.map((m) => m.id)).toEqual(['MiniMax-M3', 'MiniMax-M4']);
+      expect(body.models[0].source).toBe('upstream');
+      expect(body.models[1].source).toBe('builtin');
+      expect(body.models[1].tag).toBe('灰度');
     } finally {
       await new Promise<void>((done) => server.close(() => done()));
     }
