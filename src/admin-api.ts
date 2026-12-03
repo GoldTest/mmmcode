@@ -83,7 +83,7 @@ import {
   startDeviceLogin,
   type MinimaxRegion,
 } from './credential.js';
-import { MinimaxActivity } from './activity.js';
+import { MinimaxActivity, toCreditsSnapshot } from './activity.js';
 import { refreshCreditsForAll } from './credits-refresh.js';
 import { probeAccount, probeAllAccounts, warmupAccount, warmupAllAccounts } from './probe.js';
 import { parseHhMm, isValidTimezone } from './checkin-window.js';
@@ -661,13 +661,7 @@ export function createAdminApi(ctx: AdminApiContext): (req: IncomingMessage, res
           );
           const ledger = await activity.credits();
           store.update(name, {
-            lastCredits: {
-              at: Date.now(),
-              granted: ledger.granted,
-              remaining: ledger.remaining,
-              consumed: ledger.consumed,
-              nextExpireAt: ledger.nextExpireAt,
-            },
+            lastCredits: toCreditsSnapshot(ledger),
           });
           sendJson(res, 200, ledger);
           return true;

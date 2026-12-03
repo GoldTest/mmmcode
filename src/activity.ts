@@ -18,6 +18,7 @@
 
 import { describeFetchError, fetchWithRetry } from 'waygate-core';
 import { UpstreamError } from './errors.js';
+import type { CreditsSnapshot } from './accounts.js';
 import { getAgentBase, type MinimaxRegion, readSavedCredential, resolveRegion } from './credential.js';
 
 export function getActivityApiBase(region?: MinimaxRegion | string | null): string {
@@ -287,6 +288,24 @@ function describeShape(v: unknown): string {
   if (v === null) return 'null';
   if (Array.isArray(v)) return '数组';
   return typeof v;
+}
+
+/**
+ * 把完整账本压缩成落盘快照 —— 只留仍有余额的批次（体积小，且能让管理页
+ * 按当前时刻实时拆分「快过期 / 正常」分段额度条）。
+ */
+export function toCreditsSnapshot(ledger: CreditLedger, now = Date.now()): CreditsSnapshot {
+  const batches = ledger.grants
+    .filter((g) => g.remaining > 0)
+    .map((g) => ({ remaining: g.remaining, expireAt: g.expireAt }));
+  return {
+    at: now,
+    granted: ledger.granted,
+    remaining: ledger.remaining,
+    consumed: ledger.consumed,
+    nextExpireAt: ledger.nextExpireAt,
+    ...(batches.length > 0 ? { batches } : {}),
+  };
 }
 
 /** 人读渲染：签到结果。 */

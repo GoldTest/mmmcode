@@ -170,6 +170,12 @@ export interface RewardSnapshot {
   points: number;
 }
 
+/** 单笔仍有余额的积分批次（用于管理页实时按到期时间拆分额度条）。 */
+export interface CreditBatchSnapshot {
+  remaining: number;
+  expireAt: number;
+}
+
 /** 一次积分查询的快照。 */
 export interface CreditsSnapshot {
   at: number;
@@ -177,6 +183,8 @@ export interface CreditsSnapshot {
   remaining: number;
   consumed: number;
   nextExpireAt: number | null;
+  /** 仍有余额的批次（remaining > 0）；旧快照可能缺少该字段，前端需兜底回退到 nextExpireAt。 */
+  batches?: CreditBatchSnapshot[];
 }
 
 /** 一次生文测活（ping）的快照。 */

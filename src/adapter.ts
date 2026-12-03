@@ -569,6 +569,13 @@ export function createMmcodeAdapter(opts: MmcodeAdapterOptions = {}): MmcodeAdap
               remaining: l.remaining,
               consumed: l.consumed,
               nextExpireAt: l.nextExpireAt,
+              ...(l.grants.some((g) => g.remaining > 0)
+                ? {
+                    batches: l.grants
+                      .filter((g) => g.remaining > 0)
+                      .map((g) => ({ remaining: g.remaining, expireAt: g.expireAt })),
+                  }
+                : {}),
             },
           });
           return json ? JSON.stringify(l, null, 2) : renderCredits(l);

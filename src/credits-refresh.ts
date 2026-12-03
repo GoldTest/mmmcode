@@ -25,7 +25,7 @@
  *   · **失败即跳过冻结判定**：读不懂账本 ≠ 余额为 0 —— 绝不因一次解析失败冻死好账号。
  */
 
-import { MinimaxActivity } from './activity.js';
+import { MinimaxActivity, toCreditsSnapshot } from './activity.js';
 import type { AccountPool } from './pool.js';
 
 /** 单个账号的刷新结果。 */
@@ -174,13 +174,7 @@ export async function refreshCreditsForAll(
       const ledger = await activity.credits();
       backoff?.recordSuccess(account.record.name);
       store.update(account.record.name, {
-        lastCredits: {
-          at: Date.now(),
-          granted: ledger.granted,
-          remaining: ledger.remaining,
-          consumed: ledger.consumed,
-          nextExpireAt: ledger.nextExpireAt,
-        },
+        lastCredits: toCreditsSnapshot(ledger),
       });
       /* 余额达标就解冻，不达标就冻结（无限期，等下次刷新）。 */
       pool.applyCreditsBalance(account.record.name, ledger.remaining);

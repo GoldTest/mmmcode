@@ -4,7 +4,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MinimaxActivity, renderCheckin, renderCredits } from './activity.js';
+import { MinimaxActivity, renderCheckin, renderCredits, toCreditsSnapshot } from './activity.js';
 
 function stub(body: unknown, status = 200): void {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })));
@@ -155,5 +155,30 @@ describe('渲染', () => {
     expect(text).toContain('剩余    588.65');
     expect(text).toContain('批次明细（1 笔）');
     expect(text).toContain('+800');
+  });
+
+  it('toCreditsSnapshot 只保留仍有余额的批次（过滤 remaining=0）', () => {
+    const now = 1_700_000_000_000;
+    const snap = toCreditsSnapshot(
+      {
+        granted: 1200,
+        remaining: 400,
+        consumed: 800,
+        nextExpireAt: now + 86_400_000,
+        grants: [
+          { creditType: 2, granted: 800, remaining: 0, consumed: 800, grantedAt: 1, expireAt: now + 3600_000 },
+          { creditType: 2, granted: 400, remaining: 400, consumed: 0, grantedAt: 2, expireAt: now + 86_400_000 },
+        ],
+      },
+      now,
+    );
+    expect(snap).toEqual({
+      at: now,
+      granted: 1200,
+      remaining: 400,
+      consumed: 800,
+      nextExpireAt: now + 86_400_000,
+      batches: [{ remaining: 400, expireAt: now + 86_400_000 }],
+    });
   });
 });

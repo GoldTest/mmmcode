@@ -13,6 +13,8 @@
 
 const state = {
   accounts: [],
+  /** 账号卡片的展示排序：credits（剩余总额度，默认）/ expiring（临期优先）/ probability（分配概率）/ manual（手动拖动）。 */
+  accountSort: 'credits',
   /** 签到列表是否只显示「有问题的账号」（昨天没签上 / 最近一次报错）。 */
   checkinOnlyIssues: false,
   mode: 'max-cache',
@@ -679,62 +681,176 @@ function renderAccounts() {
   $('#mode-select').value = state.mode;
   $('#credits-threshold-input').value = String(state.creditsThreshold);
 
+  const sortMode = state.accountSort || 'credits';
+  const sortSelect = $('#account-sort');
+  if (sortSelect) sortSelect.value = sortMode;
+  /* 仅在「手动顺序」模式下展示拖动手柄，默认按额度排序时保持整行干净紧凑。 */
+  list.classList.toggle('manual-sort', sortMode === 'manual');
+
   // 蹬额度模式顶部横幅
   const burnBanner = $('#burn-mode-banner');
   if (burnBanner) {
     burnBanner.classList.toggle('hidden', state.mode !== 'burn');
   }
 
-  for (const a of state.accounts) {
-    /* 每张卡片套一层容器 —— 容器查询的锚点：
-       卡片内部横排还是竖排，按**卡片自己的宽度**决定，而不是按视口宽度
-       （三列排布下，视口很宽但每张卡片其实很窄）。 */
+  /* 全池最高剩余额度：作为额度条的 100% 标尺，让按额度排序时各账号余量一眼可比。 */
+  const maxRemaining = Math.max(
+    state.creditsThreshold || 100,
+    ...state.accounts.map((a) => (typeof a.lastCredits?.remaining === 'number' ? a.lastCredits.remaining : 0)),
+    1,
+  );
+
+  for (const a of sortAccounts(state.accounts)) {
     const cell = document.createElement('div');
     cell.className = 'card-cell';
-    cell.appendChild(renderAccountCard(a));
+    cell.appendChild(renderAccountCard(a, maxRemaining));
     list.appendChild(cell);
   }
+
+  initAccountDragSort(list);
 }
 
 function formatProbeMetric(p) {
-  if (!p) return { text: '未测活', cls: '' };
+  if (!p) return { text: '未测', cls: '' };
   const ms = typeof p.ttftMs === 'number' ? p.ttftMs : 0;
   const sec = ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
-  if (p.status === 'ok') return { text: `${sec} (正常)`, cls: 'ok' };
-  if (p.status === 'suspected') return { text: `${sec} (疑似限流)`, cls: 'warn' };
-  if (p.status === 'paused') return { text: `${sec} (超时暂停)`, cls: 'err' };
-  return { text: '测活异常', cls: 'err' };
+  if (p.status === 'ok') return { text: sec, cls: 'ok' };
+  if (p.status === 'suspected') return { text: `${sec} 限流`, cls: 'warn' };
+  if (p.status === 'paused') return { text: `${sec} 暂停`, cls: 'err' };
+  return { text: '异常', cls: 'err' };
 }
 
 function formatWarmupMetric(w) {
-  if (!w) return { text: '未预热', cls: '' };
-  if (w.ok) return { text: `${w.durationMs}ms (0 token)`, cls: 'ok' };
-  return { text: '预热失败', cls: 'err' };
+  if (!w) return { text: '未热', cls: '' };
+  if (w.ok) return { text: `${w.durationMs}ms`, cls: 'ok' };
+  return { text: '失败', cls: 'err' };
 }
 
-function renderAccountCard(a) {
+/** 格式化积分数字（保留最多两位小数）。 */
+function fmtCredits(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '—';
+  return n.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+}
+
+/**
+ * 紧凑日期时间（到分钟）—— 「积分什么时候到期」这类信息用不着精确到秒，
+ * 短格式能把指标放进单行。
+ */
+function fmtExpiry(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/**
+ * 计算账号额度条数据：
+ *   - `fillPct`：该账号剩余总额度占全池最高额度的百分比；
+ *   - `expiringPct` / `normalPct`：在已填充额度条内部，3 天内快过期的部分用红色标出，
+ *     其余正常有效部分用蓝色标出。
+ */
+function computeCreditBar(a, maxRemaining) {
+  const THREE_DAYS_MS = 3 * 24 * 3600 * 1000;
+  const now = Date.now();
+  const credits = a.lastCredits || null;
+  const hasData = !!credits && typeof credits.remaining === 'number' && Number.isFinite(credits.remaining);
+  const remaining = hasData ? Math.max(0, credits.remaining) : 0;
+
+  let expiring = 0;
+  let fromBatches = false;
+  if (hasData && remaining > 0) {
+    if (Array.isArray(credits.batches) && credits.batches.length > 0) {
+      fromBatches = true;
+      let sum = 0;
+      for (const b of credits.batches) {
+        if (typeof b?.remaining === 'number' && b.remaining > 0 && typeof b.expireAt === 'number' && b.expireAt > 0) {
+          if (b.expireAt - now <= THREE_DAYS_MS) {
+            sum += b.remaining;
+          }
+        }
+      }
+      expiring = Math.min(remaining, Math.max(0, Math.round(sum * 100) / 100));
+    } else if (typeof credits.nextExpireAt === 'number' && credits.nextExpireAt > 0 && credits.nextExpireAt - now <= THREE_DAYS_MS) {
+      expiring = remaining;
+    }
+  }
+
+  const normal = Math.max(0, Math.round((remaining - expiring) * 100) / 100);
+  const fillPct = remaining > 0 ? Math.max(3, Math.min(100, (remaining / Math.max(1, maxRemaining)) * 100)) : 0;
+  const expiringPct = remaining > 0 ? Math.max(0, Math.min(100, (expiring / remaining) * 100)) : 0;
+  const normalPct = remaining > 0 ? Math.max(0, 100 - expiringPct) : 0;
+
+  return {
+    hasData,
+    remaining,
+    expiring,
+    normal,
+    fromBatches,
+    nextExpireAt: credits?.nextExpireAt ?? null,
+    granted: credits?.granted ?? null,
+    consumed: credits?.consumed ?? null,
+    fillPct,
+    expiringPct,
+    normalPct,
+  };
+}
+
+function renderAccountCard(a, maxRemaining = 1) {
+  const schedulable = isSchedulable(a);
+  const tokenDead = a.health === 'unauthorized' || (a.tokenExpiresAt != null && a.tokenExpiresAt <= Date.now());
+  const statusCls = !a.enabled || !a.loggedIn
+    ? 'status-off'
+    : tokenDead || a.health === 'error'
+      ? 'status-err'
+      : schedulable
+        ? 'status-ok'
+        : 'status-warn';
+
   const card = document.createElement('div');
   card.className =
-    'card card-account' +
+    `card card-account ${statusCls}` +
     (a.enabled ? '' : ' disabled') +
     (a.rateLimited ? ' rate-limited' : '');
   card.dataset.name = a.name;
 
-  /* 令牌失效判定：健康态为 unauthorized，或令牌已过期 —— 这两种情况才需要重新授权。 */
-  const tokenDead = a.health === 'unauthorized' || (a.tokenExpiresAt != null && a.tokenExpiresAt <= Date.now());
+  /* ── 拖动手柄（仅手动排序模式可见）── */
+  const handle = document.createElement('div');
+  handle.className = 'drag-handle';
+  handle.title = '按住拖动可调整账号展示顺序（不影响调度优先级）';
+  handle.setAttribute('aria-label', '拖动排序');
+  handle.innerHTML = '<span aria-hidden="true">⠿</span>';
+  card.appendChild(handle);
 
-  const top = document.createElement('div');
-  top.className = 'card-top';
+  /* ── 1. 账号身份与状态列 ── */
+  const idCol = document.createElement('div');
+  idCol.className = 'acc-col-id';
 
   const titleRow = document.createElement('div');
-  titleRow.className = 'card-title-row';
+  titleRow.className = 'acc-id-top';
 
-  const left = document.createElement('div');
-  left.className = 'card-head';
-  left.innerHTML = `
-    <div class="card-name">${escapeHtml(a.name)}${a.isDefault ? ' <span class="muted small">（默认）</span>' : ''}</div>
-    <div class="card-sub">${escapeHtml(regionTag(a.region))}${a.account ? ' · ' + escapeHtml(a.account) + '…' : ''}</div>`;
-  titleRow.appendChild(left);
+  const nameEl = document.createElement('span');
+  nameEl.className = 'card-name';
+  nameEl.textContent = a.name;
+  nameEl.title = a.name;
+  titleRow.appendChild(nameEl);
+
+  if (a.isDefault) {
+    const defBadge = document.createElement('span');
+    defBadge.className = 'acc-region-pill';
+    defBadge.textContent = '默认';
+    titleRow.appendChild(defBadge);
+  }
+
+  const regionPill = document.createElement('span');
+  regionPill.className = `acc-region-pill ${a.region === 'global' ? 'is-global' : 'is-cn'}`;
+  regionPill.textContent = a.region === 'global' ? '海外' : '国内';
+  regionPill.title = regionTag(a.region);
+  titleRow.appendChild(regionPill);
+
+  const tagsEl = document.createElement('div');
+  tagsEl.className = 'tags';
+  tagsEl.id = `tags-${a.name}`;
+  titleRow.appendChild(tagsEl);
 
   // 优先级编辑（数字越小越优先，0 为最高层）
   const prioRow = document.createElement('div');
@@ -774,66 +890,95 @@ function renderAccountCard(a) {
   prioRow.appendChild(prioLabel);
   prioRow.appendChild(prioInput);
   titleRow.appendChild(prioRow);
+  idCol.appendChild(titleRow);
 
-  top.appendChild(titleRow);
-
-  const tagsEl = document.createElement('div');
-  tagsEl.className = 'tags';
-  tagsEl.id = `tags-${a.name}`;
-  top.appendChild(tagsEl);
-  card.appendChild(top);
-
-  const probeM = formatProbeMetric(a.lastProbe);
-  const warmupM = formatWarmupMetric(a.lastWarmup);
-
-  /* 分配概率：此刻开新会话落在这个账号上的概率。
-     口径与调度器完全一致 —— 同层内按剩余积分加权随机，备选层恒为 0。
-     数值由后端算好下发（`probability`），前端不做任何二次计算。 */
-  const schedulable = isSchedulable(a);
   const prob = typeof a.probability === 'number' && Number.isFinite(a.probability) ? a.probability : 0;
   const probPct = Math.max(0, Math.min(1, prob)) * 100;
   const probText = !schedulable ? '—' : probPct > 0 ? probPct.toFixed(1) + '%' : '0%';
-  const probCls = schedulable && probPct > 0 ? '' : 'dim';
-  const probWidth = schedulable ? probPct.toFixed(2) : '0';
   const probTitle = !schedulable
     ? '当前不可调度（未登录 / 已停用 / 冷却中 / 额度冻结 / 限流），不参与分配。'
     : probPct > 0
       ? '此刻开新会话落在这个账号的概率 = 该账号剩余积分 ÷ 同层剩余积分之和（同层按剩余积分加权随机）。已绑定的会话不受影响。'
       : `备选层 P${a.priority ?? 0}：更高优先级的层还有可用账号，暂时不会被分配（高层耗尽后才顶上）。`;
 
-  const metrics = document.createElement('div');
-  metrics.className = 'card-metrics';
-  metrics.innerHTML = `
-    <div class="card-metric-item">
-      <span class="card-metric-label">登录态</span>
-      <span class="card-metric-val ${a.loggedIn ? 'ok' : 'warn'}">${a.loggedIn ? '已登录' : '未登录'}</span>
+  const subRow = document.createElement('div');
+  subRow.className = 'acc-id-sub';
+  const subParts = [];
+  if (a.account) subParts.push(`<span>${escapeHtml(a.account)}…</span>`);
+  const tokStr = a.loggedIn ? `令牌 ${escapeHtml(tokenLeft(a.tokenExpiresAt))}` : '未登录';
+  subParts.push(`<span class="${tokenDead && a.loggedIn ? 'err' : ''}">${tokStr}</span>`);
+  subParts.push(`<span class="${schedulable && probPct > 0 ? 'acc-prob-active' : ''}" title="${escapeHtml(probTitle)}">分配 ${probText}</span>`);
+  subRow.innerHTML = subParts.join('<span class="acc-sep">·</span>');
+  idCol.appendChild(subRow);
+  card.appendChild(idCol);
+
+  /* ── 2. 剩余总额度条列（快过期部分为红色）── */
+  const cb = computeCreditBar(a, maxRemaining);
+  const creditsCol = document.createElement('div');
+  creditsCol.className = 'acc-col-credits';
+
+  const creditTitleLines = !cb.hasData
+    ? ['尚未拉取积分额度（点击「刷新额度」或「积分」获取）']
+    : [
+        `剩余总额度：${fmtCredits(cb.remaining)}`,
+        cb.expiring > 0 ? `3 天内快过期（红色）：${fmtCredits(cb.expiring)}${cb.fromBatches ? '' : '（按最近到期估算，刷新额度可精确拆批）'}` : '3 天内快过期：0',
+        `正常有效期（蓝色）：${fmtCredits(cb.normal)}`,
+        `最近到期时间：${cb.nextExpireAt ? fmtTime(cb.nextExpireAt) : (cb.remaining > 0 ? '永不过期' : '—')}`,
+        `累计发放：${fmtCredits(cb.granted)} | 已消耗：${fmtCredits(cb.consumed)}`,
+      ];
+  creditsCol.title = creditTitleLines.join('\n');
+
+  const metaParts = [];
+  if (cb.hasData && cb.remaining > 0) {
+    if (cb.expiring > 0) {
+      metaParts.push(`<span class="credit-expiring-tag">临期 ${fmtCredits(cb.expiring)}</span>`);
+    }
+    metaParts.push(
+      `<span class="credit-expire-at">${cb.nextExpireAt ? fmtExpiry(cb.nextExpireAt) + '到期' : '不过期'}</span>`,
+    );
+  } else if (cb.hasData) {
+    metaParts.push('<span class="credit-expire-at">额度已用尽</span>');
+  } else {
+    metaParts.push('<span class="credit-expire-at">未拉取</span>');
+  }
+
+  const belowThreshold = cb.hasData && cb.remaining < (state.creditsThreshold || 0);
+  const totalCls = !cb.hasData ? 'dim' : cb.expiring > 0 && cb.normal === 0 ? 'err' : belowThreshold ? 'warn' : '';
+
+  const segsHtml = cb.remaining > 0
+    ? `<div class="credit-bar-fill" style="width:${cb.fillPct.toFixed(2)}%">` +
+      (cb.expiring > 0 ? `<span class="credit-seg-expiring" style="width:${cb.expiringPct.toFixed(2)}%"></span>` : '') +
+      (cb.normal > 0 ? `<span class="credit-seg-normal" style="width:${cb.normalPct.toFixed(2)}%"></span>` : '') +
+      '</div>'
+    : '';
+
+  creditsCol.innerHTML = `
+    <div class="credit-head">
+      <span class="credit-total ${totalCls}">${cb.hasData ? fmtCredits(cb.remaining) : '—'}</span>
+      <span class="credit-meta">${metaParts.join('')}</span>
     </div>
-    <div class="card-metric-item">
-      <span class="card-metric-label">令牌有效</span>
-      <span class="card-metric-val">${tokenLeft(a.tokenExpiresAt)}</span>
-    </div>
-    <div class="card-metric-item">
-      <span class="card-metric-label">剩余积分</span>
-      <span class="card-metric-val">${a.lastCredits ? a.lastCredits.remaining : '—'}</span>
-    </div>
-    <div class="card-metric-item" title="${a.lastCheckin ? escapeHtml(a.lastCheckin.message || '') : '还没签过'}">
-      <span class="card-metric-label">上次签到</span>
-      <span class="card-metric-val ${checkinMetricCls(a.lastCheckin)}">${escapeHtml(checkinMetricText(a.lastCheckin))}</span>
-    </div>
-    <div class="card-metric-item" title="${a.lastProbe ? escapeHtml(a.lastProbe.message) : '点击测活测试生文首字延迟'}">
-      <span class="card-metric-label">测活首字</span>
-      <span class="card-metric-val ${probeM.cls}">${escapeHtml(probeM.text)}</span>
-    </div>
-    <div class="card-metric-item" title="${a.lastWarmup ? escapeHtml(a.lastWarmup.message) : '点击预热（不消耗 token）'}">
-      <span class="card-metric-label">预热耗时</span>
-      <span class="card-metric-val ${warmupM.cls}">${escapeHtml(warmupM.text)}</span>
-    </div>
-    <div class="card-metric-item prob" title="${escapeHtml(probTitle)}">
-      <span class="card-metric-label">分配概率</span>
-      <span class="card-metric-val ${probCls}">${probText}</span>
-      <span class="prob-bar"><i style="width:${probWidth}%"></i></span>
-    </div>`;
-  card.appendChild(metrics);
+    <div class="credit-bar-track">${segsHtml}</div>`;
+  card.appendChild(creditsCol);
+
+  /* ── 3. 运维指标速览列（签到 / 测活 / 预热）── */
+  const probeM = formatProbeMetric(a.lastProbe);
+  const warmupM = formatWarmupMetric(a.lastWarmup);
+  const opsCol = document.createElement('div');
+  opsCol.className = 'acc-col-ops';
+  opsCol.innerHTML = `
+    <span class="ops-pill" title="${a.lastCheckin ? escapeHtml(a.lastCheckin.message || '') : '还没签过'}">
+      <span class="ops-k">签到</span>
+      <span class="ops-v ${checkinMetricCls(a.lastCheckin)}">${escapeHtml(checkinMetricText(a.lastCheckin))}</span>
+    </span>
+    <span class="ops-pill" title="${a.lastProbe ? escapeHtml(a.lastProbe.message) : '点击测活测试生文首字延迟'}">
+      <span class="ops-k">测活</span>
+      <span class="ops-v ${probeM.cls}">${escapeHtml(probeM.text)}</span>
+    </span>
+    <span class="ops-pill" title="${a.lastWarmup ? escapeHtml(a.lastWarmup.message) : '点击预热（不消耗 token）'}">
+      <span class="ops-k">预热</span>
+      <span class="ops-v ${warmupM.cls}">${escapeHtml(warmupM.text)}</span>
+    </span>`;
+  card.appendChild(opsCol);
 
   const actions = document.createElement('div');
   actions.className = 'card-actions';
@@ -1030,13 +1175,6 @@ function renderAccountCard(a) {
     }
   }));
 
-  /* 调整展示顺序 —— 只改卡片排列，不影响调度优先级。 */
-  const orderBtns = document.createElement('div');
-  orderBtns.className = 'card-order';
-  orderBtns.appendChild(mkBtn('上移', 'ghost sm', (btn) => moveAccount(a.name, -1, btn)));
-  orderBtns.appendChild(mkBtn('下移', 'ghost sm', (btn) => moveAccount(a.name, 1, btn)));
-  actions.appendChild(orderBtns);
-
   actions.appendChild(
     mkBtn('删除', 'danger sm', () => {
       /* 删除账号会连带删掉令牌文件 —— 没有服务端快照可回退，
@@ -1061,48 +1199,175 @@ function renderAccountCard(a) {
 
   const tags = card.querySelector(`#tags-${CSS.escape(a.name)}`);
   if (tags) {
-    const t = (text, cls) => {
+    const t = (text, cls, title) => {
       const s = document.createElement('span');
       s.className = 'tag ' + (cls || '');
       s.textContent = text;
+      if (title) s.title = title;
       tags.appendChild(s);
     };
     if (!a.loggedIn) t('未登录', 'warn');
     else if (a.cooling) t('冷却中', 'warn');
-    else if (a.rateLimited) t(a.lastProbe && a.lastProbe.status === 'paused' ? '限流暂停' : '疑似限流（停调度）', 'err');
+    else if (a.rateLimited) t(a.lastProbe && a.lastProbe.status === 'paused' ? '限流暂停' : '疑似限流', 'err', a.rateLimitReason || '');
     else if (a.health === 'healthy') t('正常', 'ok');
     else if (a.health === 'unauthorized') t('凭证失效', 'err');
     else if (a.health === 'rate_limited') t('限流中', 'warn');
-    else if (a.health === 'error') t('异常', 'err');
-    t(`P${a.priority ?? 0}`, 'info');
-    if (a.frozen) t(`额度冻结${a.frozenReason ? '：' + a.frozenReason : ''}`, 'warn');
+    else if (a.health === 'error') t('异常', 'err', a.healthDetail || '');
+    if (a.frozen) t('冻结', 'warn', a.frozenReason || '额度冻结');
     if (a.pendingLogin) t('授权中', 'info');
     if (!a.enabled) t('已暂停', '');
-    if (a.checkinEnabled === false) t('签到已停用', 'warn');
+    if (a.checkinEnabled === false) t('停签', 'warn', '自动签到已停用');
   }
   return card;
 }
 
+/* ───────────────────────── 账号排序：视图排序 + 拖动排序 ───────────────────────── */
+
 /**
- * 把某个账号往上/往下挪一位（仅调整展示顺序，不改调度优先级）。
+ * 视图排序：只决定管理页里卡片的排列顺序，**不影响调度**（调度看 priority 字段）。
  *
- * 顺序以服务端返回的账号列表为准，整体重排后一次性提交。
+ * credits = 默认按剩余总额度从高到低（同额度时即将过期的排前面）；
+ * expiring = 临期优先；
+ * probability = 按分配概率从高到低；
+ * manual = 服务端保存的那份顺序（可拖动微调）。
  */
-async function moveAccount(name, delta, btn) {
-  const names = state.accounts.map((a) => a.name);
-  const idx = names.indexOf(name);
-  const target = idx + delta;
-  if (idx < 0 || target < 0 || target >= names.length) return;
-  names.splice(target, 0, names.splice(idx, 1)[0]);
-  if (btn) btn.disabled = true;
-  try {
-    await api('/admin/api/accounts/reorder', { method: 'POST', body: { order: names } });
-    await loadAccounts();
-  } catch (err) {
-    toast('调整顺序失败：' + err.message, 'err');
-    await loadAccounts();
-  }
+function sortAccounts(list) {
+  const mode = state.accountSort || 'credits';
+  if (mode === 'manual') return list;
+
+  const remainingOf = (a) => (typeof a.lastCredits?.remaining === 'number' ? a.lastCredits.remaining : -1);
+  const expireOf = (a) => (typeof a.lastCredits?.nextExpireAt === 'number' ? a.lastCredits.nextExpireAt : Infinity);
+
+  return list
+    .map((a, i) => ({ a, i }))
+    .sort((x, y) => {
+      if (mode === 'expiring') {
+        const rx = remainingOf(x.a) > 0 ? 1 : 0;
+        const ry = remainingOf(y.a) > 0 ? 1 : 0;
+        if (rx !== ry) return ry - rx;
+        const ex = expireOf(x.a);
+        const ey = expireOf(y.a);
+        if (ex !== ey) return ex - ey;
+        const dx = remainingOf(x.a);
+        const dy = remainingOf(y.a);
+        if (dx !== dy) return dy - dx;
+        return x.i - y.i;
+      }
+      if (mode === 'probability') {
+        const px = typeof x.a.probability === 'number' ? x.a.probability : -1;
+        const py = typeof y.a.probability === 'number' ? y.a.probability : -1;
+        if (px !== py) return py - px;
+        const dx = remainingOf(x.a);
+        const dy = remainingOf(y.a);
+        if (dx !== dy) return dy - dx;
+        return x.i - y.i;
+      }
+      // default: 'credits' —— 剩余总额度从高到低
+      const dx = remainingOf(x.a);
+      const dy = remainingOf(y.a);
+      if (dx !== dy) return dy - dx;
+      const ex = expireOf(x.a);
+      const ey = expireOf(y.a);
+      if (ex !== ey) return ex - ey;
+      return x.i - y.i;
+    })
+    .map((x) => x.a);
 }
+
+/**
+ * 拖动排序：按住卡片左侧的手柄拖动，松手后整份顺序一次性落盘。
+ *
+ * 为什么用 Pointer 事件而不是 HTML5 的 draggable：
+ * 原生 DnD 在触摸设备上基本不可用，而手机端恰恰是最需要拖动排序的场景。
+ * Pointer 事件一套代码同时覆盖鼠标与触摸。
+ */
+function initAccountDragSort(list) {
+  /* 列表容器是同一个 DOM 节点，renderAccounts 每次都会重调本函数 ——
+     不做一次性守卫的话监听器会越挂越多，一次拖动提交好几遍。 */
+  if (list.dataset.dragSortReady === '1') return;
+  list.dataset.dragSortReady = '1';
+
+  let drag = null; // { card, pointerId, moved }
+
+  const cellsOf = () => Array.from(list.children).filter((el) => el.classList.contains('card-cell'));
+
+  list.addEventListener('pointerdown', (e) => {
+    const handle = e.target.closest('.drag-handle');
+    if (!handle) return;
+    const card = handle.closest('.card-account');
+    if (!card || !list.contains(card)) return;
+    if ((state.accountSort || 'manual') !== 'manual') {
+      toast('当前是按数据排序，拖不动 —— 切回「手动顺序」再拖。', 'err');
+      return;
+    }
+    e.preventDefault();
+    handle.setPointerCapture?.(e.pointerId);
+    drag = { card, pointerId: e.pointerId, moved: false };
+    card.classList.add('dragging');
+  });
+
+  list.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    e.preventDefault();
+    drag.moved = true;
+    const y = e.clientY;
+    /* 插入点判定：指针落在哪个卡片的上半区就插到它前面，下半区插到它后面。
+       卡片都是等宽整行的，按上下位置二分比按左右更准。 */
+    const cell = drag.card.parentElement;
+    const others = cellsOf().filter((c) => c !== cell);
+    let placed = false;
+    for (const other of others) {
+      const r = other.getBoundingClientRect();
+      if (y < r.bottom) {
+        const above = y < r.top + r.height / 2;
+        list.insertBefore(cell, above ? other : other.nextSibling);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) list.appendChild(cell);
+  });
+
+  const finish = async (e) => {
+    if (!drag || (e && e.pointerId !== drag.pointerId)) return;
+    const { card, moved } = drag;
+    drag = null;
+    card.classList.remove('dragging');
+    if (!moved) return;
+    const order = cellsOf()
+      .map((cell) => cell.querySelector('.card-account')?.dataset.name)
+      .filter(Boolean);
+    const before = state.accounts.map((a) => a.name);
+    /* 顺序没变就别去打扰服务端（拖了个寂寞不算一次变更）。 */
+    if (order.length === before.length && order.every((n, i) => n === before[i])) return;
+    try {
+      await api('/admin/api/accounts/reorder', { method: 'POST', body: { order } });
+      toast('账号顺序已更新', 'ok');
+      await loadAccounts();
+    } catch (err) {
+      toast('调整顺序失败：' + err.message, 'err');
+      await loadAccounts();
+    }
+  };
+  list.addEventListener('pointerup', finish);
+  list.addEventListener('pointercancel', finish);
+}
+
+/* 排序下拉：切的是「看」的顺序，不是调度顺序。 */
+$('#account-sort').addEventListener('change', (e) => {
+  state.accountSort = e.target.value;
+  renderAccounts();
+});
+
+/* 折叠面板：标题上的箭头按钮切换「展开 / 折叠」。默认状态写在 HTML 的 class 上。 */
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.collapse-toggle');
+  if (!btn) return;
+  const panel = btn.closest('.panel');
+  if (!panel) return;
+  const collapsed = panel.classList.toggle('collapsed');
+  btn.setAttribute('aria-expanded', String(!collapsed));
+});
 
 function mkBtn(text, cls, onClick) {
   const b = document.createElement('button');
@@ -2526,7 +2791,7 @@ function renderSystemInfo() {
   const c = state.config || {};
   const kv = $('#system-info-kv');
   kv.innerHTML = `
-    <dt>项目版本</dt><dd><b>v${escapeHtml(c.version || '0.9.0')}</b></dd>
+    <dt>项目版本</dt><dd><b>v${escapeHtml(c.version || '0.10.0')}</b></dd>
     <dt>管理密钥文件</dt><dd><code>${escapeHtml(c.adminKeyPath || '—')}</code></dd>
     <dt>反代入站密钥</dt><dd><code>${escapeHtml(c.apiKeyMasked || '—')}</code></dd>
     <dt>账号池状态</dt><dd>已注册 ${c.accounts || 0} 个账号，可用 ${c.available || 0} 个</dd>`;

@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MiniMax Code 本地反代管理</title>
-<link rel="stylesheet" href="./style.css?v=0.9.0">
-<link rel="stylesheet" href="./keys.css?v=0.9.0">
+<link rel="stylesheet" href="./style.css?v=0.10.0">
+<link rel="stylesheet" href="./keys.css?v=0.10.0">
 <!-- 纯几何矢量标记（不是 emoji）—— emoji 在各平台字形不一，标签页会花掉。 -->
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%234c8dff'/><path d='M9 22V10l7 8 7-8v12' fill='none' stroke='white' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 </head>
@@ -71,6 +71,15 @@
               <input id="credits-threshold-input" class="input-narrow" type="number" min="0" step="10" value="100">
             </label>
             <span class="field-hint">低于此值冻结该账号</span>
+            <label class="field inline" title="排序只影响管理页里的展示顺序，不影响调度优先级">
+              排序
+              <select id="account-sort">
+                <option value="credits" selected>剩余总额度 从高到低</option>
+                <option value="expiring">临期优先</option>
+                <option value="probability">分配概率 从高到低</option>
+                <option value="manual">手动顺序（可拖动）</option>
+              </select>
+            </label>
             <button id="btn-probe-all" class="ghost sm" title="批量测试生文首字延迟，&gt;20s 疑似限流停调度，&gt;30s 自动暂停">批量测活</button>
             <button id="btn-warmup-all" class="ghost sm" title="批量无 token 预热（count_tokens）">批量预热</button>
             <button id="btn-refresh-credits" class="ghost sm">刷新额度</button>
@@ -116,11 +125,13 @@
         <div id="checkin-list" class="ckin-list"></div>
       </section>
 
-      <!-- 1.3 自动令牌刷新 -->
-      <section class="panel">
+      <!-- 1.3 自动令牌刷新（默认折叠：这个巡检表平时没人盯，点开看一眼即可） -->
+      <section class="panel collapsible collapsed" id="panel-token-refresh">
         <div class="panel-head">
           <h2>
-            自动令牌刷新
+            <button type="button" class="collapse-toggle" aria-expanded="false" aria-controls="token-refresh-body">
+              <span class="collapse-caret" aria-hidden="true">▸</span>自动令牌刷新
+            </button>
             <span id="refresh-status-badge" class="badge ok">后台自动巡检中</span>
           </h2>
           <div class="panel-actions">
@@ -129,22 +140,24 @@
             <button id="btn-force-refresh-tokens" class="ghost sm">强制重新签发</button>
           </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>账号名</th>
-                <th>Access Token 状态</th>
-                <th>到期时刻</th>
-                <th>剩余有效时间</th>
-                <th>健康检查状态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody id="tokens-table-body">
-              <tr><td colspan="6" class="muted">加载中…</td></tr>
-            </tbody>
-          </table>
+        <div id="token-refresh-body" class="collapse-body">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>账号名</th>
+                  <th>Access Token 状态</th>
+                  <th>到期时刻</th>
+                  <th>剩余有效时间</th>
+                  <th>健康检查状态</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="tokens-table-body">
+                <tr><td colspan="6" class="muted">加载中…</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
 
@@ -641,6 +654,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="./app.js?v=0.9.0"></script>
+<script src="./app.js?v=0.10.0"></script>
 </body>
 </html>
