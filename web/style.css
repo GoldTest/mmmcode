@@ -670,6 +670,18 @@ main {
 .acc-id-sub .acc-prob-active { color: var(--accent); font-weight: 600; }
 .acc-sep { opacity: 0.45; }
 
+/* 冻结原因单独一行：告诉用户「这个号为什么不出力」。
+   为什么不用警告色以外的语义色 —— 冻结是**暂时**状态，
+   用 err（红）会让人以为账号坏了；warn（黄）刚好是「先别用它」。 */
+.acc-frozen-note {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--warn);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* 2. 剩余总额度条列（快过期部分红色、正常部分蓝色） */
 .acc-col-credits {
   grid-area: credits;

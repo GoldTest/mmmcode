@@ -971,6 +971,24 @@ function renderAccountCard(a, maxRemaining = 1) {
   subParts.push(`<span class="${schedulable && probPct > 0 ? 'acc-prob-active' : ''}" title="${escapeHtml(probTitle)}">分配 ${probText}</span>`);
   subRow.innerHTML = subParts.join('<span class="acc-sep">·</span>');
   idCol.appendChild(subRow);
+
+  /* 冻结原因**单独占一行**，而不是塞进标题行/副标题行 ——
+     那两行都是 nowrap + overflow:hidden，塞进去会被截断看不见，
+     而「这个号为什么不出力」恰恰是最该被看到的信息。
+     顺带把 429 自愈窗口的到期时间也标出来：冻结不等于永久停用。 */
+  if (a.frozen) {
+    const reason = a.frozenReason || '额度冻结';
+    const until = typeof a.frozenUntil === 'number' && a.frozenUntil > Date.now() ? a.frozenUntil : null;
+    const note = document.createElement('div');
+    note.className = 'acc-frozen-note';
+    note.textContent = until
+      ? `冻结：${reason} · ${fmtExpiry(until)} 自动回池`
+      : `冻结：${reason}`;
+    note.title = until
+      ? `${reason}（预计 ${fmtExpiry(until)} 自动回池）`
+      : reason;
+    idCol.appendChild(note);
+  }
   card.appendChild(idCol);
 
   /* ── 2. 剩余总额度条列（快过期部分为红色）── */
@@ -1104,7 +1122,11 @@ function renderAccountCard(a, maxRemaining = 1) {
   const toggle = document.createElement('button');
   toggle.className = 'ghost sm';
   toggle.textContent = a.enabled ? '暂停' : '启用';
-  toggle.title = a.enabled ? '暂停后不参与自动切换' : '启用后参与自动切换';
+  /* 提示要说清「暂停」和「冻结」的差别 —— 这两个按钮挨在一起，
+     而后台行为完全不同：暂停会连自动签到一起停，冻结照常签到攒积分。 */
+  toggle.title = a.enabled
+    ? '暂停后不参与调度，也不再自动签到（与「冻结」不同：冻结仍会每天签到攒积分）'
+    : '启用后重新参与调度与自动签到';
   toggle.addEventListener('click', async () => {
     await api(`/admin/api/accounts/${encodeURIComponent(a.name)}`, {
       method: 'PATCH',
@@ -1220,21 +1242,28 @@ function renderAccountCard(a, maxRemaining = 1) {
   }));
 
   // 冻结 / 解冻（额度冻结后不参与调度）
-  actions.appendChild(mkBtn(a.frozen ? '解冻' : '冻结', a.frozen ? 'ghost sm' : 'ghost sm danger', async (btn) => {
-    btn.disabled = true;
-    try {
-      await api(`/admin/api/accounts/${encodeURIComponent(a.name)}`, {
-        method: 'PATCH',
-        body: a.frozen ? { frozen: false } : { frozen: true, frozenReason: '手动冻结' },
-      });
-      toast(`账号 ${a.name} 已${a.frozen ? '解冻' : '冻结'}`, 'ok');
-      await loadAccounts();
-    } catch (err) {
-      toast((a.frozen ? '解冻' : '冻结') + '失败：' + err.message, 'err');
-    } finally {
-      btn.disabled = false;
-    }
-  }));
+  actions.appendChild(mkBtn(
+    a.frozen ? '解冻' : '冻结',
+    a.frozen ? 'ghost sm' : 'ghost sm danger',
+    async (btn) => {
+      btn.disabled = true;
+      try {
+        await api(`/admin/api/accounts/${encodeURIComponent(a.name)}`, {
+          method: 'PATCH',
+          body: a.frozen ? { frozen: false } : { frozen: true, frozenReason: '手动冻结' },
+        });
+        toast(`账号 ${a.name} 已${a.frozen ? '解冻' : '冻结'}`, 'ok');
+        await loadAccounts();
+      } catch (err) {
+        toast((a.frozen ? '解冻' : '冻结') + '失败：' + err.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    },
+    a.frozen
+      ? '手动解除冻结，让该账号重新参与调度（余额达标时系统也会自动解冻）'
+      : '冻结后不参与调度，但仍会照常自动签到攒积分；余额恢复后系统自动解冻（与「暂停」不同：暂停会连签到一起停）',
+  ));
 
   actions.appendChild(
     mkBtn('删除', 'danger sm', () => {
@@ -1430,10 +1459,17 @@ document.addEventListener('click', (e) => {
   btn.setAttribute('aria-expanded', String(!collapsed));
 });
 
-function mkBtn(text, cls, onClick) {
+/**
+ * 造一个按钮。
+ *
+ * title 是可选的第 4 个参数：卡片上按钮挨得密（测活/预热/暂停/冻结/体检…），
+ * 光看字面分不清「暂停」和「冻结」的区别 —— 悬停提示是唯一不占地方的地方。
+ */
+function mkBtn(text, cls, onClick, title) {
   const b = document.createElement('button');
   b.className = cls;
   b.textContent = text;
+  if (title) b.title = title;
   b.addEventListener('click', () => onClick(b));
   return b;
 }
@@ -2852,7 +2888,7 @@ function renderSystemInfo() {
   const c = state.config || {};
   const kv = $('#system-info-kv');
   kv.innerHTML = `
-    <dt>项目版本</dt><dd><b>v${escapeHtml(c.version || '0.10.1')}</b></dd>
+    <dt>项目版本</dt><dd><b>v${escapeHtml(c.version || '0.11.0')}</b></dd>
     <dt>管理密钥文件</dt><dd><code>${escapeHtml(c.adminKeyPath || '—')}</code></dd>
     <dt>反代入站密钥</dt><dd><code>${escapeHtml(c.apiKeyMasked || '—')}</code></dd>
     <dt>账号池状态</dt><dd>已注册 ${c.accounts || 0} 个账号，可用 ${c.available || 0} 个</dd>`;
