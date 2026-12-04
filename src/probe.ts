@@ -30,6 +30,8 @@ export const PROBE_PAUSE_MS = 30_000;
 export const PROBE_TIMEOUT_MS = 32_000;
 /** 预热请求超时（ms）。 */
 export const WARMUP_TIMEOUT_MS = 15_000;
+/** 测活默认模型 —— 用最新主力模型，测活同时验证该账号是否具备最新模型额度。 */
+export const DEFAULT_PROBE_MODEL = 'MiniMax-M4';
 
 export interface ProbeOptions {
   baseUrl?: string;
@@ -314,7 +316,7 @@ export async function probeAccount(
       method: 'POST',
       path: opts.chatPath ?? DEFAULT_MMCODE_CHAT_PATH,
       source: 'probe',
-      model: opts.model ?? 'MiniMax-M3',
+      model: opts.model ?? DEFAULT_PROBE_MODEL,
       stream: true,
       status: 502,
       durationMs: 0,
@@ -335,7 +337,7 @@ export async function probeAccount(
   const chatPath = opts.chatPath ?? DEFAULT_MMCODE_CHAT_PATH;
   const base = baseUrlFor(account, opts.baseUrl);
   const url = `${base}${chatPath}`;
-  const model = opts.model ?? 'MiniMax-M3';
+  const model = opts.model ?? DEFAULT_PROBE_MODEL;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const start = Date.now();

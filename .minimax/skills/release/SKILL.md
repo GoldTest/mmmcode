@@ -1,8 +1,8 @@
 ---
 name: release
 description: |
-  发布 waygate-mmcode 新版本：跑 typecheck/test/build 三道关、bump 版本号并同步所有文档里的硬编码版本引用、提交推 main、打并推 vX.Y.Z tag 触发 GHCR 镜像发布。
-  Use this skill whenever the user asks to "发版"、"发布"、"打 tag"、"发个版本"、"release"、"tag a version"、"publish a new image" in this repository.
+  发布 waygate-mmcode 新版本：按改动体量自动判定 patch/minor 版本号（不再打断询问用户）、跑 typecheck/test/build 三道关、bump 版本号并同步所有文档里的硬编码版本引用、提交推 main、打并推 vX.Y.Z tag 触发 GHCR 镜像发布。
+  Use this skill whenever the user asks to "发版"、"继续发版"、"发布"、"打 tag"、"发个版本"、"release"、"tag a version"、"publish a new image" in this repository.
   Do NOT use it for 回滚发版（删 tag 重打，见 AGENTS.md 速查表）、只推 main 的临时构建，或其他项目的发版。
 descriptions:
   zh-Hans: "发版：跑三道关、bump 版本号、同步文档版本引用、打 tag 推 tag，触发 GHCR 镜像发布。"
@@ -15,13 +15,14 @@ displayNames:
 ## 核心前提
 
 **Git tag 是版本的唯一真相。** 推 `main` 只出 `main-<sha>` 临时镜像（不覆盖 `latest`）；
-只有推送 `vX.Y.Z` 形式的 tag 才发布正式镜像。tag 一旦推上去就是公开动作，撤不干净 —— 所以
-推 tag 之前必须把目标版本号报给用户确认。
+只有推送 `vX.Y.Z` 形式的 tag 才发布正式镜像。
 
-## Inputs to collect
+## 自动定版规则（无需向用户二次确认）
 
-- **目标版本号**：用户给了就用用户的；没给就取 `package.json` 的版本做 patch +1，
-  并把结果报给用户确认后再继续。版本语义（patch/minor/major）猜错时用户还能拦一把。
+- **用户显式指定了版本号**：直接用用户的版本号；
+- **用户未指定版本号**：不要停下来询问用户，直接按改动体量自动递增：
+  - **小改 → `patch`（`X.Y.(Z+1)`）**：Bug 修复、默认参数/模型切换、文案/样式微调、单点优化、文档/CI/技能更新；
+  - **中改或大改 → `minor`（`X.(Y+1).0`）**：新增功能、新 UI 面板/控件、新管理 API、调度/协议改动或多模块重构。
 
 ## Procedure
 
@@ -33,9 +34,8 @@ displayNames:
    顺便用 `git describe --tags --abbrev=0` 看当前最新 tag，确认它与 `package.json`
    的版本一致 —— 不一致说明上一版就没对齐，先查清楚再往下走。
 
-2. **确定并确认目标版本号**
-   把「`X.Y.Z` → `X.Y.(Z+1)`，即将推 tag `vX.Y.Z`」明确报给用户，等确认。
-   原因：tag 推上去后即便删掉，GHCR 上已经出现过的镜像标签也未必能回收。
+2. **确定目标版本号（自动判定，不打断用户）**
+   按「自动定版规则」确定 `patch` 或 `minor` 目标版本号并直接往下执行。
 
 3. **同步版本号**
    ```powershell

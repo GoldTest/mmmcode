@@ -313,10 +313,12 @@ describe('测活功能 (probeAccount / probeAllAccounts)', () => {
     const item = list.items[0]!;
     expect(item.source).toBe('probe');
     expect(item.account).toBe('fast');
+    expect(item.model).toBe('MiniMax-M4');
     expect(item.status).toBe(200);
     expect(item.stream).toBe(true);
     expect(item.firstByteMs).not.toBeNull();
     expect(item.transit?.upstream).toBeTruthy();
+    expect(item.transit?.payload).toMatchObject({ model: 'MiniMax-M4' });
   });
 
   it('测活遇到上游 429 也会留痕', async () => {

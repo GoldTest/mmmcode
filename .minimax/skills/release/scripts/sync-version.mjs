@@ -93,9 +93,12 @@ function writeJsonPreservingEol(file, obj) {
   writeFileSync(file, text, 'utf-8');
 }
 
-function bumpPatch(version) {
+function bumpVersion(version, level = 'patch') {
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   if (!m) throw new Error(`版本号格式不合法（期望 x.y.z）：${version}`);
+  if (level === 'minor') {
+    return `${m[1]}.${Number(m[2]) + 1}.0`;
+  }
   return `${m[1]}.${m[2]}.${Number(m[3]) + 1}`;
 }
 
@@ -221,12 +224,12 @@ const args = process.argv.slice(2);
 if (args.includes('--check')) {
   check();
 } else if (args.includes('--bump')) {
-  const level = args[args.indexOf('--bump') + 1];
-  if (level && level !== 'patch') {
-    console.error(`--bump 目前只支持 patch（当前版本 ${currentVersion()}）`);
+  const level = args[args.indexOf('--bump') + 1] || 'patch';
+  if (level !== 'patch' && level !== 'minor') {
+    console.error(`--bump 目前支持 patch 或 minor（当前版本 ${currentVersion()}）`);
     process.exit(1);
   }
-  apply(bumpPatch(currentVersion()));
+  apply(bumpVersion(currentVersion(), level));
 } else if (args.includes('--set')) {
   const v = args[args.indexOf('--set') + 1];
   if (!v || !/^\d+\.\d+\.\d+$/.test(v)) {
