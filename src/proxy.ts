@@ -294,7 +294,8 @@ export function createProxyHandler(
           type: 'model',
           object: 'model',
           /* 灰度候选（上游还没确认的型号）在 display_name 上标出来 ——
-             客户端的模型选择器里能看见，别让人稀里糊涂选了个还没上线的型号。 */
+             客户端的模型选择器里能看见，别让人稀里糊涂选了个还没上线的型号。
+             已正式上线的型号（如 M4）不带 tag，不受影响。 */
           display_name: m.tag ? `${m.displayName ?? m.id}（${m.tag}）` : (m.displayName ?? m.id),
           owned_by: adapter.command,
           created: 0,
@@ -435,8 +436,17 @@ export function createProxyHandler(
       anthropicBeta: headerStr(req.headers['anthropic-beta']),
     };
 
-    /* ── 临时诊断：打印入站请求中所有 session 相关字段 ── */
-    {
+    /* ── session 诊断（仅 --verbose 时打印）─────────────────────────
+       为什么留着这个块：session 绑定是「同一个会话必须落在同一个账号」的基础，
+       出问题时（比如客户端换了种 header 传 session id）光看请求日志很难定位 ——
+       把入站到底带了哪些 session 字段原样打出来，是最快的排查手段。
+
+       为什么默认**不**打印：
+         · 每个请求都要多跑 4 次 JSON.stringify —— 挂在热路径上不值得；
+         · 它会把 session id、metadata.user_id 这类准标识符写进日志，
+           日志一落盘就等于把会话标识泄露出去了。
+       所以挂在 verbose 开关下：排查时 `--verbose` 打开，日常零开销。 */
+    if (verbose) {
       const diagHeaders: Record<string, string | undefined> = {};
       for (const h of [
         'x-mavis-session-id',
@@ -481,7 +491,6 @@ export function createProxyHandler(
         `metadata=${JSON.stringify(metaInfo)}`,
       );
     }
-    /* ── 诊断结束 ── */
 
     if (verbose) {
       log(

@@ -593,7 +593,7 @@ describe('Admin API: 新增功能路由测试', () => {
           source: 'upstream' as const,
           models: [
             { id: 'MiniMax-M3', displayName: 'MiniMax M3', source: 'upstream' as const },
-            { id: 'MiniMax-M4', displayName: 'MiniMax M4', tag: '灰度', source: 'builtin' as const },
+            { id: 'MiniMax-M4', displayName: 'MiniMax M4', source: 'builtin' as const },
           ],
         };
       },
@@ -683,7 +683,7 @@ describe('Admin API: 新增功能路由测试', () => {
           source: 'upstream' as const,
           models: [
             { id: 'MiniMax-M3', displayName: 'MiniMax M3', source: 'upstream' as const },
-            { id: 'MiniMax-M4', displayName: 'MiniMax M4', tag: '灰度', source: 'builtin' as const },
+            { id: 'MiniMax-M4', displayName: 'MiniMax M4', source: 'builtin' as const },
           ],
         };
       },
@@ -722,12 +722,11 @@ describe('Admin API: 新增功能路由测试', () => {
         source: string;
         models: Array<{ id: string; source?: string; tag?: string }>;
       };
-      /* 上游真拉 → source=upstream；灰度候选仍标 builtin 且带徽标 */
+      /* 上游真拉 → source=upstream；上游没提到的型号仍标 builtin 补在后面 */
       expect(body.source).toBe('upstream');
       expect(body.models.map((m) => m.id)).toEqual(['MiniMax-M3', 'MiniMax-M4']);
       expect(body.models[0].source).toBe('upstream');
       expect(body.models[1].source).toBe('builtin');
-      expect(body.models[1].tag).toBe('灰度');
     } finally {
       await new Promise<void>((done) => server.close(() => done()));
     }

@@ -119,11 +119,17 @@ interface Harness {
   pool: AccountPool;
   insights: InsightsLedger;
   requests: RequestStore;
+  /** 反代打出的日志行（用来断言「默认不打印 session 诊断」）。 */
+  logs: string[];
   close(): Promise<void>;
 }
 
 /** 起一个反代服务（真实 HTTP 链路），上游 fetch 被打桩。 */
-async function startHarness(names: string[], mode: 'max-cache' | 'balanced' = 'max-cache'): Promise<Harness> {
+async function startHarness(
+  names: string[],
+  mode: 'max-cache' | 'balanced' = 'max-cache',
+  verbose = false,
+): Promise<Harness> {
   const store = new AccountStore();
   for (const n of names) {
     seed(n);
@@ -137,6 +143,7 @@ async function startHarness(names: string[], mode: 'max-cache' | 'balanced' = 'm
   const keys = new KeyRegistry();
   const key = keys.create('测试密钥').key;
 
+  const logs: string[] = [];
   const handle = await startProxyServer({
     host: '127.0.0.1',
     port: 0,
@@ -144,9 +151,12 @@ async function startHarness(names: string[], mode: 'max-cache' | 'balanced' = 'm
     keys,
     pool,
     requests,
-    log: () => {},
+    verbose,
+    log: (line: string) => {
+      logs.push(line);
+    },
   });
-  return { port: handle.port, key, pool, insights, requests, close: () => handle.close() };
+  return { port: handle.port, key, pool, insights, requests, logs, close: () => handle.close() };
 }
 
 /** 发一条 Anthropic `/v1/messages`（或自定义路径）请求。 */
@@ -190,6 +200,38 @@ const COUNT_BODY = {
   ],
 };
 
+describe('session 诊断日志：默认不打印（防止会话标识泄漏进日志）', () => {
+  it('★ 默认（verbose=false）—— 不打 session 诊断行', async () => {
+    const h = await startHarness(['acc_a']);
+    try {
+      await postAnthropic(h, '/v1/messages', MESSAGES_BODY, {
+        'x-session-id': 'sess-secret-123',
+        'x-mavis-session-id': 'mavis-secret-456',
+      });
+      const diagnostics = h.logs.filter((l) => l.includes('[session诊断]'));
+      expect(diagnostics).toHaveLength(0);
+      /* 更要紧的是：会话标识本身不能出现在任何一行日志里 */
+      expect(h.logs.join('\n')).not.toContain('sess-secret-123');
+      expect(h.logs.join('\n')).not.toContain('mavis-secret-456');
+    } finally {
+      await h.close();
+    }
+  });
+
+  it('verbose=true —— 打诊断行（排查 session 绑定时要靠它）', async () => {
+    const h = await startHarness(['acc_a'], 'max-cache', true);
+    try {
+      await postAnthropic(h, '/v1/messages', MESSAGES_BODY, {
+        'x-session-id': 'sess-secret-123',
+      });
+      const diagnostics = h.logs.filter((l) => l.includes('[session诊断]'));
+      expect(diagnostics.length).toBeGreaterThan(0);
+      expect(diagnostics.join('\n')).toContain('sess-secret-123');
+    } finally {
+      await h.close();
+    }
+  });
+});
 describe('反代端到端：纯 Anthropic 协议与下线 OpenAI 协议', () => {
   it('★ OpenAI /v1/chat/completions 与 /chat/completions 均返回 404 Anthropic not_found_error', async () => {
     const h = await startHarness(['a1']);

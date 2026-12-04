@@ -118,7 +118,8 @@ function renderServeReady(r: ServeReadyInfo): string {
   if (r.models.length === 0) lines.push('  （暂无 —— 先跑一次 doctor 排查）');
   for (const m of r.models) {
     const hint = m.displayName && m.displayName !== m.id ? `   ${m.displayName}` : '';
-    /* 灰度候选要标出来 —— 它还没被上游确认，填进客户端可能直接报错。 */
+    /* 灰度候选要标出来 —— 它还没被上游确认，填进客户端可能直接报错。
+       已正式上线的型号（如 M4）不带 tag，不受影响。 */
     const mark = m.tag ? `  [${m.tag}]` : '';
     lines.push(`  ${m.id}${hint}${mark}`);
   }

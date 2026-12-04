@@ -70,7 +70,7 @@ mmcode
 ```
 
 ```
-途关 · MiniMax Code 反代 v0.11.1
+途关 · MiniMax Code 反代 v0.11.2
 
 凭证    ✓ access 有效约 187 分钟（账号 01a0d156…）
 上游    https://agent.minimax.cn  (Anthropic 原生透传)
@@ -80,7 +80,7 @@ mmcode
 模型 ID（填进你的客户端）：
   MiniMax-M3
   MiniMax-M3.1-Flash
-  MiniMax-M4            （灰度候选：上游尚未正式上线，先挂着试）
+  MiniMax-M4
 
 把上面的「代理地址 + 密钥」填进 Claude Code 或 Anthropic SDK 即可。
 端点：POST /v1/messages · POST /v1/messages/count_tokens · GET /v1/models
@@ -196,7 +196,9 @@ $ mmcode keys revoke <id>
 | **签到区改紧凑** | 「自动签到」不再用表格：压成**一行概览 chip**（昨天签到 / 今日进度 / 下次签到 / 异常账号）+ **每账号一行**的明细（状态点 · 签到时刻 · 积分 · 下次签到 · 上次异常），纵向占用只有原来的三分之一；另有「仅看异常」一键过滤 |
 | **空状态有引导** | 没有账号 / 没有密钥 / 没有用量记录时，显示的是「为什么空 + 下一步做什么」的引导面板，而不是一行「暂无数据」或一条空白带 |
 | **破坏性操作可撤销** | 清空请求缓存、清空用量统计现在会先二次确认，执行后提示条里给一个「撤销」按钮（**10 分钟内有效**）。删除账号仍不可撤销，但同样会二次确认 |
-| **模型清单如实标来源（v0.11.1）** | 「从上游刷新模型」现在会**真的区分两种情况**：上游拉到了就标「✓ 已从上游拉取」，拉不到就明说「⚠ 上游清单拉取失败」并显示本地内置回落清单 —— 以前不管拉没拉成功都弹「已从上游同步刷新」。清单同时读上游的 `config.models` 与 `config.whitelist`（新型号常先进 whitelist），并剔掉已下线的 **M2.7 系列**；内置清单新增 **`MiniMax-M4`（灰度）** 候选 —— 上游还没正式上线，先能在管理页下拉里选中试。 |
+| **session 诊断日志改为按需输出（v0.11.2）** | 反代**默认不再**打印每个请求的 session 相关字段 —— 那段是加 session 绑定时的临时排查代码，一直没删，结果每个请求都往日志里写一行，还把 session id、`metadata.user_id` 这类会话标识落进了日志文件。现在挂到 `--verbose` 开关下：排查绑定问题时 `mmcode serve --verbose` 打开即可，日常零开销、日志干净。 |
+| **M4 已正式上线（v0.11.2）** | 上游 `config.models` 与 `config.whitelist` 都已确认 `MiniMax-M4`（且排在 `model_order` 首位），内置清单里的「灰度」徽标随之摘掉 —— 它不再是「上游还没确认的候选」，而是一个正常可选的模型。徽标机制本身保留，下一个新型号进来时照样能用。 |
+| **模型清单如实标来源（v0.11.1）** | 「从上游刷新模型」现在会**真的区分两种情况**：上游拉到了就标「✓ 已从上游拉取」，拉不到就明说「⚠ 上游清单拉取失败」并显示本地内置回落清单 —— 以前不管拉没拉成功都弹「已从上游同步刷新」。清单同时读上游的 `config.models` 与 `config.whitelist`（新型号常先进 whitelist），并剔掉已下线的 **M2.7 系列**。 |
 
 另外两处实现上的调整：
 
@@ -348,7 +350,7 @@ cat ~/.waygate/mmcode/admin.json
 要**固定版本**部署，把 `docker-compose.yml` 里的 `image` 改成具体版本标签：
 
 ```yaml
-image: ghcr.io/goldtest/mmmcode:0.11.1
+image: ghcr.io/goldtest/mmmcode:0.11.2
 ```
 
 - **一个端口**（8789）：反代、管理页、管理 API 全在里面。
@@ -532,7 +534,7 @@ export CLAUDE_CODE_USE_BEDROCK="false"
 - **模型清单**：上游的清单端点是 `/mavis/api/v1/models`（**无需鉴权**即可读）—— 本工具**真拉取**，
   同时读 `config.models` 与 `config.whitelist` 两处（新型号常先进 whitelist 再补元数据），
   并剔掉已下线、但上游 whitelist 还没清理的 **M2.7 系列**。
-  拉不到时回落内置清单（`MiniMax-M3` / `MiniMax-M3.1-Flash` / `MiniMax-M4` 灰度候选）。
+  拉不到时回落内置清单（`MiniMax-M3` / `MiniMax-M3.1-Flash` / `MiniMax-M4`）。
   管理页会**如实标注清单来源**（上游真拉 / 内置回落），不会把回落清单显示成「已从上游同步刷新」。
 - **多账号**：每个账号一套独立令牌（`accounts/<name>/mmcode/`）+ 一条运营状态（`accounts.json`）。
   `AccountPool` 负责选号（**优先级分层 + 同层加权随机 + 额度冻结 + session 1:1 绑定**），

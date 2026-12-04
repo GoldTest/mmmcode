@@ -27,7 +27,7 @@ const BASE = 'https://agent.minimax.cn';
  *
  * 注意两处「不一致」都是真的：
  *   · `config.models` 只定义了 2 个型号，`whitelist` 却挂着 4 个（多出来的 M2.7 系列已下线）；
- *   · `whitelist` 里可以出现**还没写进 `config.models`** 的新型号（M4 灰度就是这么来的）。
+ *   · `whitelist` 里可以出现**还没写进 `config.models`** 的新型号（新型号常先进 whitelist）。
  */
 const upstreamBody = {
   version: '1.0',
@@ -150,7 +150,7 @@ describe('pullMinimaxModels：失败一律回落 null（调用方用内置清单
 });
 
 describe('mergeModelCatalog：上游清单 + 内置清单合并', () => {
-  it('★ 上游拉到了 → 以它为准，内置里没被提到的补在后面（灰度候选靠这个露头）', () => {
+  it('★ 上游拉到了 → 以它为准，内置里没被提到的补在后面（回落基线靠这个露头）', () => {
     const catalog = mergeModelCatalog([
       { id: 'MiniMax-M3', displayName: 'MiniMax M3', source: 'upstream' },
       { id: 'MiniMax-M3.1-Flash', displayName: 'MiniMax M3.1 Flash', source: 'upstream' },
@@ -158,7 +158,8 @@ describe('mergeModelCatalog：上游清单 + 内置清单合并', () => {
     expect(catalog.source).toBe('upstream');
     expect(catalog.models.map((m) => m.id)).toEqual(['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M4']);
     expect(catalog.models[2].source).toBe('builtin');
-    expect(catalog.models[2].tag).toBe('灰度');
+    /* M4 已正式上线 —— 内置回落条目不该再挂「灰度」徽标 */
+    expect(catalog.models[2].tag).toBeUndefined();
   });
 
   it('上游已经有同名模型 → 内置条目让位（不重复、不覆盖来源）', () => {
@@ -190,8 +191,8 @@ describe('mergeModelCatalog：上游清单 + 内置清单合并', () => {
   });
 });
 
-describe('内置清单（回落基线 + 灰度候选）', () => {
-  it('3 个模型：M3 / M3.1-Flash / M4（灰度）', () => {
+describe('内置清单（回落基线）', () => {
+  it('3 个模型：M3 / M3.1-Flash / M4', () => {
     expect(MINIMAX_MODELS.map((m) => m.id).sort()).toEqual([
       'MiniMax-M3',
       'MiniMax-M3.1-Flash',
@@ -207,7 +208,7 @@ describe('内置清单（回落基线 + 灰度候选）', () => {
     for (const m of MINIMAX_MODELS) expect(m.displayName).toBeTruthy();
   });
 
-  it('M4 带「灰度」徽标 —— 提醒用户它还没被上游确认', () => {
-    expect(MINIMAX_MODELS.find((m) => m.id === 'MiniMax-M4')?.tag).toBe('灰度');
+  it('★ M4 已正式上线 —— 不再挂「灰度」徽标（它不再是上游未确认的候选）', () => {
+    expect(MINIMAX_MODELS.find((m) => m.id === 'MiniMax-M4')?.tag).toBeUndefined();
   });
 });

@@ -71,12 +71,13 @@ export function resolveAdapterBaseUrl(opts: { baseUrl?: string; region?: Minimax
 }
 
 /**
- * MiniMax 内置模型清单 —— **回落基线 + 灰度候选**。
+ * MiniMax 内置模型清单 —— **回落基线**。
  *
- * 两条用途：
- *   ① 上游清单拉不到时的回落清单 —— 清单在启动路径上，绝不能因为上游抖动而空输出；
- *   ② **灰度候选** —— 上游还没挂上、但我们想先试的型号（如 M4）。
- *      合并后（`mergeModelCatalog`）上游一旦真拉到同名模型，内置条目自动让位。
+ * 用途：上游清单拉不到时的回落清单 —— 清单在启动路径上，绝不能因为上游抖动而空输出。
+ *
+ * 「灰度候选」机制仍然保留（`ModelEntry.tag`）：新型号在上游挂上之前，可以先带
+ * `tag: '灰度'` 放进回落清单，让人一眼看出它还没被上游确认。
+ * 合并后（`mergeModelCatalog`）上游一旦真拉到同名模型，内置条目自动让位、徽标一并消失。
  *
  * 为什么 displayName 由 id 派生、而不是抄上游的 `name`：
  * 上游 `name` 与 `id` 常年对不上（id 是 `MiniMax-M3.1-Flash`、`name` 是 `M3.1-Flash`），
@@ -85,8 +86,10 @@ export function resolveAdapterBaseUrl(opts: { baseUrl?: string; region?: Minimax
 export const MINIMAX_MODELS: ModelEntry[] = [
   { id: 'MiniMax-M3', displayName: 'MiniMax M3' },
   { id: 'MiniMax-M3.1-Flash', displayName: 'MiniMax M3.1 Flash' },
-  /* M4 尚未正式上线 —— 先作为灰度候选放进清单；上游一旦挂上就自动转成「上游已确认」。 */
-  { id: 'MiniMax-M4', displayName: 'MiniMax M4', tag: '灰度' },
+  /* M4 已正式上线（上游 `config.models` 与 `config.whitelist` 都已确认）——
+     仍留在回落清单里：上游拉不到时它照样能用。
+     不再挂「灰度」徽标 —— 它不再是「上游还没确认的候选」了。 */
+  { id: 'MiniMax-M4', displayName: 'MiniMax M4' },
 ];
 
 /**
@@ -104,7 +107,7 @@ export const MODELS_PATH = '/mavis/api/v1/models';
 /** 拉取超时：清单是启动路径上的调用，不能拖慢 `mmcode serve`。 */
 const MODELS_TIMEOUT_MS = 8_000;
 
-/** 模型来源：`upstream` = 上游清单真拉到的；`builtin` = 本地内置（回落基线 / 灰度候选）。 */
+/** 模型来源：`upstream` = 上游清单真拉到的；`builtin` = 本地内置（回落基线 / 尚未被上游确认的灰度候选）。 */
 export type ModelSource = 'upstream' | 'builtin';
 
 /** 带来源标记的模型条目 —— 管理页据此区分「真拉」与「内置」。 */
@@ -185,7 +188,7 @@ export async function pullMinimaxModels(baseUrl: string): Promise<ModelInfo[] | 
 /**
  * 合并上游清单与内置清单。
  *
- * 上游拉到了 → 以它为准，内置里**上游没提到**的条目补在后面（灰度候选靠这个露头）；
+ * 上游拉到了 → 以它为准，内置里**上游没提到**的条目补在后面（回落基线与灰度候选都靠这个露头）；
  * 上游拉不到 → 整份回落内置清单，每条都标 `builtin`。
  */
 export function mergeModelCatalog(
