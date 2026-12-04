@@ -305,4 +305,50 @@ describe('adapter.countTokens 自动换号与 session 一对一绑定', () => {
     expect(seenUrls[1]).toContain('/mavis/api/v1/llm/v1/messages');
     expect(insights.totals().requests).toBe(1);
   });
+
+  it('手动指定账号（ctx.account）：只打该账号、不写入 session 绑定、失败时不静默换号', async () => {
+    const { pool, adapter } = makeAdapter(['a1', 'a2'], 'balanced');
+    const seenAuths: string[] = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        const h = init?.headers as Record<string, string>;
+        seenAuths.push(h.authorization);
+        return sseResponse();
+      }),
+    );
+
+    const res = await adapter.messages(
+      { ...BODY, max_tokens: 1024 },
+      new AbortController().signal,
+      { reqId: 'req-manual-1', account: 'a2', skipSessionBind: true },
+    );
+    expect(res.status).toBe(200);
+    expect(seenAuths).toEqual(['Bearer mmoat_a2']);
+    expect(pool.getRequestAccount('req-manual-1')).toBe('a2');
+    expect(pool.sessionCounts()).toEqual({});
+
+    /* 指定账号返回 429 时不该静默切到另一个号 */
+    let failCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        failCalls += 1;
+        const h = init?.headers as Record<string, string>;
+        expect(h.authorization).toBe('Bearer mmoat_a1');
+        return new Response('rate limit', { status: 429 });
+      }),
+    );
+
+    await expect(
+      adapter.messages(
+        { ...BODY, max_tokens: 1024 },
+        new AbortController().signal,
+        { reqId: 'req-manual-2', account: 'a1', skipSessionBind: true },
+      ),
+    ).rejects.toThrow(/429/);
+    expect(failCalls).toBe(1);
+    expect(pool.getRequestAccount('req-manual-2')).toBe('a1');
+  });
 });

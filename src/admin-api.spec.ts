@@ -860,4 +860,135 @@ describe('Admin API: 新增功能路由测试', () => {
       await ctx.close();
     }
   });
+
+  it('POST /admin/api/proxy/test 支持手动指定账号并记录到入站请求历史（含账号与中转信息）', async () => {
+    const keyFile = ensureAdminKey();
+    const store = new AccountStore({ filePath: join(root, 'accounts-test-select.json') });
+    for (const name of ['acc1', 'acc2']) {
+      const dir = accountDir(name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        join(dir, 'credential.json'),
+        JSON.stringify({
+          accessToken: `mmoat_${name}`,
+          refreshToken: `mmort_${name}`,
+          expiresAt: Date.now() + 3_600_000,
+          region: 'cn',
+        }),
+      );
+      store.upsert(name, 'cn');
+    }
+    const pool = new AccountPool(store);
+    const keys = new KeyRegistry({ filePath: join(root, 'keys-test-select.json') });
+    const sessions = new SessionStore();
+    const requests = new RequestStore(join(root, 'requests-test-select.json'));
+
+    const { createMmcodeAdapter } = await import('./adapter.js');
+    const adapter = createMmcodeAdapter({ pool, log: () => {} });
+
+    const seenTokens: string[] = [];
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: unknown, init?: RequestInit) => {
+        const href = String(url);
+        if (!href.includes('minimax')) {
+          return realFetch(url as never, init);
+        }
+        const h = (init?.headers ?? {}) as Record<string, string>;
+        seenTokens.push(h.authorization || '');
+        return new Response(
+          JSON.stringify({
+            id: 'msg_test_1',
+            type: 'message',
+            role: 'assistant',
+            model: 'MiniMax-M3',
+            content: [{ type: 'text', text: '指定账号测试成功' }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 12, output_tokens: 8 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+
+    const handler = createAdminApi({
+      pool,
+      sessions,
+      adapter,
+      keys,
+      apiKey: 'sk-test',
+      version: '0.12.0',
+      log: () => {},
+      proxyStatus: () => ({ port: 8789, upstream: 'test', accounts: 2, available: 2 }),
+      requests,
+    });
+
+    const server = createServer(async (req, res) => {
+      const handled = await handler(req, res);
+      if (!handled) {
+        res.writeHead(404);
+        res.end();
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as any).port as number;
+
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/admin/api/proxy/test`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-admin-key': keyFile.key,
+        },
+        body: JSON.stringify({ model: 'MiniMax-M3', prompt: '测一下 acc2', account: 'acc2' }),
+      });
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as { ok: boolean; response: string; account: string };
+      expect(data.ok).toBe(true);
+      expect(data.response).toBe('指定账号测试成功');
+      expect(data.account).toBe('acc2');
+      expect(seenTokens).toEqual(['Bearer mmoat_acc2']);
+
+      /* 必须能在入站请求历史里看到测试请求与命中账号，且不污染 session 绑定表 */
+      expect(pool.sessionCounts()).toEqual({});
+      const listRes = await fetch(`http://127.0.0.1:${port}/admin/api/requests?source=test`, {
+        headers: { 'x-admin-key': keyFile.key },
+      });
+      expect(listRes.status).toBe(200);
+      const listData = (await listRes.json()) as { total: number; items: any[] };
+      expect(listData.total).toBe(1);
+      const record = listData.items[0];
+      expect(record.source).toBe('test');
+      expect(record.account).toBe('acc2');
+      expect(record.keyName).toBe('在线测试');
+      expect(record.model).toBe('MiniMax-M3');
+      expect(record.transit?.account).toBe('acc2');
+      expect(record.output?.text).toBe('指定账号测试成功');
+      expect(record.output?.usage?.prompt_tokens).toBe(12);
+
+      /* 指定不存在的账号时返回 ok=false，同样写入请求历史 */
+      const badRes = await fetch(`http://127.0.0.1:${port}/admin/api/proxy/test`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-admin-key': keyFile.key,
+        },
+        body: JSON.stringify({ model: 'MiniMax-M3', prompt: '测不存在的号', account: 'missing-acc' }),
+      });
+      expect(badRes.status).toBe(200);
+      const badData = (await badRes.json()) as { ok: boolean; error: string; account: string };
+      expect(badData.ok).toBe(false);
+      expect(badData.account).toBe('missing-acc');
+      expect(badData.error).toContain('missing-acc');
+
+      const listAfterBad = requests.list({ source: 'test' });
+      expect(listAfterBad.total).toBe(2);
+      expect(listAfterBad.items[0].account).toBe('missing-acc');
+      expect(listAfterBad.items[0].status).toBe(502);
+    } finally {
+      vi.unstubAllGlobals();
+      await new Promise<void>((done) => server.close(() => done()));
+    }
+  });
 });

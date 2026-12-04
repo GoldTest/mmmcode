@@ -491,6 +491,7 @@ $$('.tab-btn').forEach((btn) => {
       loadRequestStats();
       startRequestsAutoRefresh();
     } else if (target === 'tab-proxy') {
+      loadAccounts();
       loadProxyDetails();
       loadModels();
     } else if (target === 'tab-insights') {
@@ -561,6 +562,7 @@ async function loadAccounts() {
     renderCheckinTable();
     renderTokensTable();
     renderCooldownTable();
+    renderTestAccounts();
     checkExpiringCreditsPrompt();
   } catch (err) {
     toast('加载账号列表失败：' + err.message, 'err');
@@ -2573,18 +2575,58 @@ $('#btn-reload-models').addEventListener('click', async () => {
   }
 });
 
+/** 渲染反代在线测试区的「指定账号」下拉列表，保留当前已选账号。 */
+function renderTestAccounts() {
+  const select = $('#test-account-select');
+  if (!select) return;
+  const prev = select.value;
+  select.innerHTML = '';
+
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '';
+  autoOpt.textContent = '自动调度';
+  select.appendChild(autoOpt);
+
+  for (const a of state.accounts || []) {
+    const opt = document.createElement('option');
+    opt.value = a.name;
+    const region = a.region === 'global' ? '海外' : '国内';
+    const flags = [];
+    if (!a.loggedIn) {
+      flags.push('未登录');
+    } else {
+      if (!a.enabled) flags.push('已暂停');
+      if (a.cooling) flags.push('冷却中');
+      if (a.frozen) flags.push('冻结');
+      if (a.rateLimited) flags.push('限流');
+    }
+    opt.textContent = flags.length > 0 ? `${a.name} (${region} · ${flags.join('/')})` : `${a.name} (${region})`;
+    opt.disabled = !a.loggedIn;
+    select.appendChild(opt);
+  }
+
+  if (prev && Array.from(select.options).some((o) => o.value === prev && !o.disabled)) {
+    select.value = prev;
+  } else {
+    select.value = '';
+  }
+}
+
 // 在线快速测试
-$('#btn-send-test').addEventListener('click', async (btn) => {
+$('#btn-send-test').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
   const model = $('#test-model-select').value;
+  const account = $('#test-account-select') ? $('#test-account-select').value : '';
   const prompt = $('#test-prompt-input').value.trim() || '你好，请做个自我介绍';
   btn.disabled = true;
   btn.textContent = '请求发送中…';
   $('#test-result-box').classList.add('hidden');
 
   try {
+    const payload = account ? { model, prompt, account } : { model, prompt };
     const r = await api('/admin/api/proxy/test', {
       method: 'POST',
-      body: { model, prompt },
+      body: payload,
     });
     $('#test-result-box').classList.remove('hidden');
     if (r.ok) {
@@ -2593,9 +2635,13 @@ $('#btn-send-test').addEventListener('click', async (btn) => {
       $('#test-result-output').textContent = r.response || '（无响应正文）';
     } else {
       $('#test-result-status').innerHTML =
-        `<span class="text-err">请求失败</span> · 耗时 <b>${r.durationMs} ms</b>`;
+        `<span class="text-err">请求失败</span> · 耗时 <b>${r.durationMs} ms</b>` +
+        (r.account ? ` · 账号: <b>${escapeHtml(r.account)}</b>` : '');
       $('#test-result-output').textContent = r.error || '未知错误';
     }
+    loadRequests();
+    loadRequestStats();
+    loadAccounts();
   } catch (err) {
     toast('测试出错：' + err.message, 'err');
   } finally {
@@ -2659,9 +2705,9 @@ async function loadRequests() {
 }
 
 /* 请求来源 → 展示标签。
-   测活/预热也会打到上游，混在反代流量里会看不出「这条是谁发的」。 */
-const REQUEST_SOURCE_LABEL = { proxy: '反代', probe: '测活', warmup: '预热' };
-const REQUEST_SOURCE_CLS = { proxy: 'tag', probe: 'tag info', warmup: 'tag warn' };
+   测试/测活/预热也会打到上游，混在反代流量里会看不出「这条是谁发的」。 */
+const REQUEST_SOURCE_LABEL = { proxy: '反代', test: '测试', probe: '测活', warmup: '预热' };
+const REQUEST_SOURCE_CLS = { proxy: 'tag', test: 'tag info', probe: 'tag info', warmup: 'tag warn' };
 
 function requestSourceTag(source) {
   const key = source || 'proxy';
@@ -2913,7 +2959,7 @@ function renderSystemInfo() {
   const c = state.config || {};
   const kv = $('#system-info-kv');
   kv.innerHTML = `
-    <dt>项目版本</dt><dd><b>v${escapeHtml(c.version || '0.12.0')}</b></dd>
+    <dt>项目版本</dt><dd><b>v${escapeHtml(c.version || '0.12.1')}</b></dd>
     <dt>管理密钥文件</dt><dd><code>${escapeHtml(c.adminKeyPath || '—')}</code></dd>
     <dt>反代入站密钥</dt><dd><code>${escapeHtml(c.apiKeyMasked || '—')}</code></dd>
     <dt>账号池状态</dt><dd>已注册 ${c.accounts || 0} 个账号，可用 ${c.available || 0} 个</dd>`;

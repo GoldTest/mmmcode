@@ -368,33 +368,53 @@ export function createMmcodeAdapter(opts: MmcodeAdapterOptions = {}): MmcodeAdap
     const tried = new Set<string>();
     let lastError: Error | null = null;
 
-    /* 最多试 4 个账号（再多也没意义 —— 用户通常只备了两三个号）。 */
-    const maxAttempts = Math.max(1, Math.min(pool.all().length || 1, 4));
+    const explicitAccount = ctx.account?.trim();
+    /* 最多试 4 个账号（再多也没意义 —— 用户通常只备了两三个号）。
+       若手动指定了账号（如在线测试选号），只试该账号一次，绝不静默故障转移到别的号。 */
+    const maxAttempts = explicitAccount ? 1 : Math.max(1, Math.min(pool.all().length || 1, 4));
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const acquired = pool.acquireForSession(sessionKey);
-      if (!acquired.ok) {
-        if (acquired.reason === 'pinned') {
-          const pinned = acquired.pinnedAccount ? pool.get(acquired.pinnedAccount) : null;
-          const hint =
-            pinned?.record.health === 'unauthorized'
-              ? '该账号的凭证已被别处登录顶掉，请给它重新授权（管理页或 `mmcode login`）。'
-              : '可以给它补额度（签到）或切换到「平衡」模式让会话自动滑动。';
-          throw new CredentialError(`${acquired.detail} ${hint}`);
+      let account: PoolAccount;
+      if (explicitAccount) {
+        const found = pool.get(explicitAccount);
+        if (!found) {
+          throw new CredentialError(`没有账号 [${explicitAccount}] —— 请先检查账号列表`);
         }
-        break;
+        if (!found.credential) {
+          pool.recordRequestAccount(ctx.reqId ?? null, found.record.name);
+          throw new CredentialError(`账号 [${explicitAccount}] 尚未登录授权，请先在账号页完成授权`);
+        }
+        account = found;
+        const sk = sessionKey.length > 24 ? `${sessionKey.slice(0, 24)}…` : sessionKey;
+        log(`[调度] ${sk} → [${account.record.name}]（手动指定）`);
+      } else {
+        const acquired = pool.acquireForSession(ctx.skipSessionBind ? null : sessionKey);
+        if (!acquired.ok) {
+          if (acquired.reason === 'pinned') {
+            const pinned = acquired.pinnedAccount ? pool.get(acquired.pinnedAccount) : null;
+            const hint =
+              pinned?.record.health === 'unauthorized'
+                ? '该账号的凭证已被别处登录顶掉，请给它重新授权（管理页或 `mmcode login`）。'
+                : '可以给它补额度（签到）或切换到「平衡」模式让会话自动滑动。';
+            throw new CredentialError(`${acquired.detail} ${hint}`);
+          }
+          break;
+        }
+        account = acquired.account;
+        /* 首次选中时记录 session 绑定结果，方便排查「同一对话换号」的问题。 */
+        if (attempt === 0) {
+          const sk = sessionKey.length > 24 ? `${sessionKey.slice(0, 24)}…` : sessionKey;
+          log(`[调度] ${sk} → [${account.record.name}]${acquired.slid ? '（滑动）' : ''}`);
+        }
       }
 
-      const account = acquired.account;
-      /* 首次选中时记录 session 绑定结果，方便排查「同一对话换号」的问题。 */
-      if (attempt === 0) {
-        const sk = sessionKey.length > 24 ? `${sessionKey.slice(0, 24)}…` : sessionKey;
-        log(`[调度] ${sk} → [${account.record.name}]${acquired.slid ? '（滑动）' : ''}`);
-      }
       if (tried.has(account.record.name)) {
         break;
       }
       tried.add(account.record.name);
+      /* 选中即记下本次请求尝试的账号 —— 即使后续令牌刷新或上游返回错误，
+         请求日志里也能准确对上实际命中的账号，而不是回落到旧的 lastUsedAt。 */
+      pool.recordRequestAccount(ctx.reqId ?? null, account.record.name);
 
       let token: string;
       try {

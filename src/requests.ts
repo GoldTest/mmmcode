@@ -13,13 +13,14 @@ import { approxBytes, clipRecord } from './clip.js';
  * 请求来源。
  *
  * · `proxy`  —— 客户端经反代发起的正常请求（**默认**，历史数据也按它处理）。
+ * · `test`   —— 管理页「反代在线测试」发起的调试请求。
  * · `probe`  —— 测活：生文 ping，测首字延迟（TTFT）。
  * · `warmup` —— 预热：count_tokens，不占 token 地验证凭证链路。
  *
- * 为什么要单独标来源：测活/预热**同样会打到上游**，排查「上游到底收到了什么」
+ * 为什么要单独标来源：测试/测活/预热**同样会打到上游**，排查「上游到底收到了什么」
  * 时必须能看到它们；但它们不是客户端流量，混在一起会污染「入站请求历史」的语义。
  */
-export type RequestSource = 'proxy' | 'probe' | 'warmup';
+export type RequestSource = 'proxy' | 'test' | 'probe' | 'warmup';
 
 export interface RequestRecord {
   id: string;

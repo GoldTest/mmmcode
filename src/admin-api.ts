@@ -39,7 +39,7 @@
  *   GET    /admin/api/proxy               反代运行状态
  *   POST   /admin/api/proxy/reset-cooldown  { name? } → 解除冷却（不带 name = 全员）
  *   GET    /admin/api/proxy/models        拉取上游模型列表（带来源：upstream=真拉 / builtin=回落）
- *   POST   /admin/api/proxy/test          { model?, prompt? } → 在线调试
+ *   POST   /admin/api/proxy/test          { model?, prompt?, account? } → 在线调试（支持手动指定账号并记入请求日志）
  *   GET    /admin/api/requests            请求日志列表（?source/status/model/account/search + 分页）
  *   GET    /admin/api/requests/:id        单条请求详情
  *   DELETE /admin/api/requests            清空请求日志（可撤销，见 requests/undo）
@@ -60,7 +60,12 @@ import { existsSync, rmSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Adapter } from 'waygate-core';
 import type { MmcodeAdapter } from './adapter.js';
-import { aggregateAnthropicSseToMessage, extractAnthropicMessageText } from './protocol/usage.js';
+import {
+  aggregateAnthropicSseToMessage,
+  cacheHitRate,
+  extractAnthropicMessageText,
+  parseAnthropicUsage,
+} from './protocol/usage.js';
 import {
   adminKeyPath,
   changeAdminKey,
@@ -87,8 +92,9 @@ import { MinimaxActivity, toCreditsSnapshot } from './activity.js';
 import { refreshCreditsForAll } from './credits-refresh.js';
 import { probeAccount, probeAllAccounts, warmupAccount, warmupAllAccounts } from './probe.js';
 import { parseHhMm, isValidTimezone } from './checkin-window.js';
-import { CredentialError } from './errors.js';
+import { CredentialError, UpstreamError } from './errors.js';
 import type { RequestStore, RequestSource } from './requests.js';
+import type { RequestContext } from './session.js';
 import type { SchedulerService, AccountCheckinSummary } from './scheduler.js';
 
 export const SESSION_COOKIE = 'mmcode_session';
@@ -790,44 +796,96 @@ export function createAdminApi(ctx: AdminApiContext): (req: IncomingMessage, res
       /* ── 反代：快速在线调试 ── */
       if (route === 'proxy/test' && method === 'POST') {
         const body = await readJsonBody(req);
-        const model = typeof body.model === 'string' ? body.model : 'MiniMax-M3';
+        const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'MiniMax-M3';
         const prompt = typeof body.prompt === 'string' ? body.prompt : 'Hi, please say hello!';
+        const requestedAccount =
+          typeof body.account === 'string' && body.account.trim() ? body.account.trim() : undefined;
         const start = Date.now();
+        const reqId = 'test_' + start.toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+        const clientIp =
+          (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+          req.socket.remoteAddress ||
+          '127.0.0.1';
+        const messagesPayload = [{ role: 'user' as const, content: prompt }];
+        const requestBody = {
+          model,
+          messages: messagesPayload,
+          max_tokens: 1024,
+          stream: false,
+        };
+        const inputRecord = {
+          messages: messagesPayload,
+          prompt,
+          model,
+          max_tokens: 1024,
+          raw: requestBody,
+        };
+        const reqCtx: RequestContext = {
+          reqId,
+          account: requestedAccount,
+          skipSessionBind: true,
+        };
+
         try {
+          if (requestedAccount) {
+            const target = ctx.pool.get(requestedAccount);
+            if (!target) {
+              throw new CredentialError(`没有账号 [${requestedAccount}] —— 请刷新账号列表后重试`);
+            }
+            if (!target.credential) {
+              throw new CredentialError(`账号 [${requestedAccount}] 尚未登录授权，请先在账号页完成授权`);
+            }
+          }
+
           let status = 200;
           let responseText = '';
+          let finishReason: string | undefined;
+          let toolCalls: unknown[] = [];
+          let parsedRawJson: unknown;
+          let errorMsg: string | undefined;
+          let firstByteAt: number | null = null;
+
           if ('messages' in ctx.adapter && typeof ctx.adapter.messages === 'function') {
             const result = await ctx.adapter.messages(
-              {
-                model,
-                messages: [{ role: 'user', content: prompt }],
-                max_tokens: 1024,
-                stream: false,
-              },
+              requestBody,
               AbortSignal.timeout(30_000),
+              reqCtx,
             );
+            firstByteAt = Date.now();
             status = result.status;
             if (result.bodyText) {
               try {
-                const parsed = JSON.parse(result.bodyText);
+                const parsed = JSON.parse(result.bodyText) as Record<string, unknown>;
+                parsedRawJson = parsed;
                 const extracted = extractAnthropicMessageText(parsed);
                 responseText = extracted.text || result.bodyText;
+                toolCalls = extracted.toolCalls;
+                finishReason = extracted.finishReason;
+                if (parsed.error && typeof parsed.error === 'object') {
+                  const errObj = parsed.error as { message?: unknown };
+                  errorMsg = typeof errObj.message === 'string' ? errObj.message : JSON.stringify(parsed.error);
+                }
               } catch {
                 responseText = result.bodyText;
               }
             } else if (result.stream) {
               const msg = await aggregateAnthropicSseToMessage(result.stream, model);
-              responseText = extractAnthropicMessageText(msg).text || JSON.stringify(msg);
+              parsedRawJson = msg;
+              const extracted = extractAnthropicMessageText(msg);
+              responseText = extracted.text || JSON.stringify(msg);
+              toolCalls = extracted.toolCalls;
+              finishReason = extracted.finishReason;
             }
           } else {
             const result = await ctx.adapter.chat(
               {
                 model,
-                messages: [{ role: 'user', content: prompt }],
+                messages: messagesPayload,
                 stream: false,
               },
               AbortSignal.timeout(30_000),
             );
+            firstByteAt = Date.now();
             status = result.status;
             if (result.stream) {
               const reader = result.stream.getReader();
@@ -839,19 +897,110 @@ export function createAdminApi(ctx: AdminApiContext): (req: IncomingMessage, res
               }
             }
           }
+
+          const durationMs = Date.now() - start;
+          const accountUsed =
+            ctx.pool.getRequestAccount(reqId) ??
+            requestedAccount ??
+            ctx.pool.getLastUsedAccount() ??
+            null;
+          const recordedUsage = ctx.pool.getRequestUsage(reqId);
+          const parsedUsage =
+            recordedUsage ??
+            (parsedRawJson ? parseAnthropicUsage((parsedRawJson as { usage?: unknown }).usage) : null);
+          const usage = parsedUsage
+            ? {
+                prompt_tokens: parsedUsage.promptTokens,
+                completion_tokens: parsedUsage.completionTokens,
+                total_tokens: parsedUsage.totalTokens,
+                cached_tokens: parsedUsage.cachedTokens,
+                cache_hit_rate: cacheHitRate(parsedUsage.cachedTokens, parsedUsage.promptTokens),
+              }
+            : undefined;
+          const isOk = status >= 200 && status < 300;
+          const finalError = errorMsg || (!isOk ? `HTTP ${status}` : undefined);
+
+          /* 测试请求同样会打到上游，必须写入请求日志 —— 否则在「入站请求历史」里看不到测试请求及命中的账号。 */
+          try {
+            ctx.requests?.add({
+              id: reqId,
+              timestamp: start,
+              method: 'POST',
+              path: '/v1/messages',
+              source: 'test',
+              clientIp,
+              keyId: null,
+              keyName: '在线测试',
+              keyMasked: null,
+              model,
+              stream: false,
+              status,
+              durationMs,
+              firstByteMs: firstByteAt !== null ? firstByteAt - start : null,
+              transit: ctx.pool.getRequestTransit(reqId) ?? null,
+              account: accountUsed,
+              input: inputRecord,
+              output: {
+                text: responseText || undefined,
+                toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+                usage,
+                finish_reason: finishReason,
+                error: finalError,
+                raw: parsedRawJson,
+              },
+              error: finalError,
+            });
+          } catch {
+            /* 记录失败不影响测试接口返回 */
+          }
+
           sendJson(res, 200, {
-            ok: true,
+            ok: isOk,
             status,
-            durationMs: Date.now() - start,
+            durationMs,
             response: responseText,
-            account: ctx.pool.getLastUsedAccount(),
+            error: finalError,
+            account: accountUsed,
           });
         } catch (err) {
+          const durationMs = Date.now() - start;
+          const message = (err as Error).message;
+          const errStatus =
+            err instanceof UpstreamError && err.status
+              ? err.status
+              : err instanceof CredentialError
+                ? 502
+                : 502;
+          const accountUsed = ctx.pool.getRequestAccount(reqId) ?? requestedAccount ?? null;
+          try {
+            ctx.requests?.add({
+              id: reqId,
+              timestamp: start,
+              method: 'POST',
+              path: '/v1/messages',
+              source: 'test',
+              clientIp,
+              keyId: null,
+              keyName: '在线测试',
+              keyMasked: null,
+              model,
+              stream: false,
+              status: errStatus,
+              durationMs,
+              transit: ctx.pool.getRequestTransit(reqId) ?? null,
+              account: accountUsed,
+              input: inputRecord,
+              error: message,
+            });
+          } catch {
+            /* 记录失败不影响测试接口返回 */
+          }
           sendJson(res, 200, {
             ok: false,
-            durationMs: Date.now() - start,
-            error: (err as Error).message,
-            account: ctx.pool.getLastUsedAccount(),
+            status: errStatus,
+            durationMs,
+            error: message,
+            account: accountUsed,
           });
         }
         return true;

@@ -88,16 +88,18 @@ describe('RequestStore', () => {
     expect(searchList.items[0].id).toBe('req-err');
   });
 
-  it('按来源筛选：反代 / 测活 / 预热可分开看', () => {
+  it('按来源筛选：反代 / 测试 / 测活 / 预热可分开看', () => {
     const store = new RequestStore();
     store.add({ ...createSample('req-proxy'), source: 'proxy' });
+    store.add({ ...createSample('req-test'), source: 'test' });
     store.add({ ...createSample('req-probe'), source: 'probe' });
     store.add({ ...createSample('req-warmup'), source: 'warmup' });
 
     expect(store.list({ source: 'proxy' }).items.map((i) => i.id)).toEqual(['req-proxy']);
+    expect(store.list({ source: 'test' }).items.map((i) => i.id)).toEqual(['req-test']);
     expect(store.list({ source: 'probe' }).items.map((i) => i.id)).toEqual(['req-probe']);
     expect(store.list({ source: 'warmup' }).items.map((i) => i.id)).toEqual(['req-warmup']);
-    expect(store.list({ source: 'all' }).total).toBe(3);
+    expect(store.list({ source: 'all' }).total).toBe(4);
   });
 
   it('老记录没有 source 字段时按反代处理', () => {

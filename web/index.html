@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MiniMax Code 本地反代管理</title>
-<link rel="stylesheet" href="./style.css?v=0.12.0">
-<link rel="stylesheet" href="./keys.css?v=0.12.0">
+<link rel="stylesheet" href="./style.css?v=0.12.1">
+<link rel="stylesheet" href="./keys.css?v=0.12.1">
 <!-- 纯几何矢量标记（不是 emoji）—— emoji 在各平台字形不一，标签页会花掉。 -->
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%234c8dff'/><path d='M9 22V10l7 8 7-8v12' fill='none' stroke='white' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/></svg>">
 </head>
@@ -272,6 +272,12 @@
               选择模型
               <select id="test-model-select"></select>
             </label>
+            <label class="field inline">
+              指定账号
+              <select id="test-account-select">
+                <option value="">自动调度</option>
+              </select>
+            </label>
             <input id="test-prompt-input" class="grow" type="text" placeholder="输入测试提示词，如：你好，请做个自我介绍">
             <button id="btn-send-test" class="primary sm">发送测试请求</button>
           </div>
@@ -476,6 +482,7 @@
               <select id="req-filter-source" class="sm">
                 <option value="all">全部</option>
                 <option value="proxy">反代</option>
+                <option value="test">测试</option>
                 <option value="probe">测活</option>
                 <option value="warmup">预热</option>
               </select>
@@ -656,6 +663,6 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="./app.js?v=0.12.0"></script>
+<script src="./app.js?v=0.12.1"></script>
 </body>
 </html>

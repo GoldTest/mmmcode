@@ -29,6 +29,10 @@ export interface RequestContext {
   keyId?: string;
   /** 反代请求 id —— 用来把「这次请求实际用了哪个账号 / 用量 / 中转」对上账。 */
   reqId?: string;
+  /** 手动指定使用的账号名（如管理页在线测试选号时使用；不设则走调度池）。 */
+  account?: string;
+  /** 跳过写入 session 绑定表（单次在线测试用，避免污染正常会话数与绑定关系）。 */
+  skipSessionBind?: boolean;
 }
 
 /**
