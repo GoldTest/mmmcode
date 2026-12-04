@@ -3,7 +3,7 @@ name: release
 description: |
   发布 waygate-mmcode 新版本：跑 typecheck/test/build 三道关、bump 版本号并同步所有文档里的硬编码版本引用、提交推 main、打并推 vX.Y.Z tag 触发 GHCR 镜像发布。
   Use this skill whenever the user asks to "发版"、"发布"、"打 tag"、"发个版本"、"release"、"tag a version"、"publish a new image" in this repository.
-  Do NOT use it for 回滚发版（删 tag 重打，见 AGENTS.md 速查表）、只推 main 的临时构建、npm 包单独发布，或其他项目的发版。
+  Do NOT use it for 回滚发版（删 tag 重打，见 AGENTS.md 速查表）、只推 main 的临时构建，或其他项目的发版。
 descriptions:
   zh-Hans: "发版：跑三道关、bump 版本号、同步文档版本引用、打 tag 推 tag，触发 GHCR 镜像发布。"
 displayNames:
@@ -22,8 +22,6 @@ displayNames:
 
 - **目标版本号**：用户给了就用用户的；没给就取 `package.json` 的版本做 patch +1，
   并把结果报给用户确认后再继续。版本语义（patch/minor/major）猜错时用户还能拦一把。
-- **npm 包是否一起发**：默认**不发**。用户跑的是镜像，且本机通常未登录 npm
-  （`npm whoami` 会报 ENEEDAUTH）。用户明确要求时才执行，且先确认已登录。
 
 ## Procedure
 
@@ -88,8 +86,7 @@ displayNames:
 
 7. **收尾**
    汇报：目标版本号、已推的 tag、CI 状态、可用镜像标签。
-   npm 包按用户要求处理：用户明确要求时先 `npm whoami` 确认已登录，再 `npm publish`；
-   未登录或用户没要求就跳过，并说明跳过原因。
+   本项目**只发镜像**，不发布 npm 包 —— 没有 npm 这一步要交代。
 
 ## Output contract
 
@@ -99,7 +96,6 @@ displayNames:
 - 三道关的结果（typecheck / test / build）
 - 已推送的 commit 与 tag
 - CI 运行结果与产出的镜像标签（`<版本>` 与 `latest`）
-- npm 包发或未发，以及原因
 
 ## Failure handling
 
@@ -127,7 +123,7 @@ displayNames:
 
 **Output**：确认目标版本 `0.7.6` → 同步版本引用 → typecheck/test/build 全绿 →
 提交 `chore: … (v0.7.6)` 推 main → 打并推 `v0.7.6` → CI 产出
-`ghcr.io/goldtest/mmmcode:0.7.6` 与 `:latest` → 汇报，npm 包未发（用户未要求）。
+`ghcr.io/goldtest/mmmcode:0.7.6` 与 `:latest` → 汇报。
 
 **Input**：打个 tag 0.8.0
 

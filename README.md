@@ -6,7 +6,6 @@
 
 把 MiniMax Code 客户端的订阅，变成你自己的本地 API
 
-[![npm](https://img.shields.io/npm/v/waygate-mmcode?style=flat-square&color=CB3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/waygate-mmcode)
 ![Node](https://img.shields.io/badge/Node-%E2%89%A520-3C873A?style=flat-square&logo=node.js&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D4?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
@@ -43,16 +42,25 @@ Claude Code、Anthropic SDK、任何支持自定义 `ANTHROPIC_BASE_URL` 的工�
 
 ## 快速开始
 
+**两种安装方式** —— 本工具**只通过 Docker 镜像与源码分发**，不再发布到 npm 仓库。
+
 ```bash
-# 全局安装
-npm i -g waygate-mmcode
+# 方式一：Docker（推荐 —— 一个容器、一个端口，反代与管理页都在里面）
+docker compose pull && docker compose up -d
+
+# 方式二：源码运行（需要 Node.js ≥ 20）
+git clone https://github.com/GoldTest/mmmcode.git
+cd mmmcode && npm ci && npm run build
 
 # 登录：打印授权链接（浏览器打开、用你的 MiniMax 账号完成授权）
-mmcode login
+node dist/index.js login
 
 # 启动
-mmcode
+node dist/index.js
 ```
+
+> 用 npm 只是**当构建工具**（`npm ci` / `npm run build`），不是分发渠道 ——
+> `package.json` 里已设 `private: true`，`npm publish` 会被直接拒绝。
 
 `mmcode login` 会**原地等你 2 分钟** —— 你在浏览器点完授权，终端**自动继续**，无需再来一次。
 若超过 2 分钟，它会提示你用 `mmcode login-poll` 续跑（设备码 5 分钟内有效）：
@@ -70,7 +78,7 @@ mmcode
 ```
 
 ```
-途关 · MiniMax Code 反代 v0.11.2
+途关 · MiniMax Code 反代 v0.12.0
 
 凭证    ✓ access 有效约 187 分钟（账号 01a0d156…）
 上游    https://agent.minimax.cn  (Anthropic 原生透传)
@@ -88,7 +96,7 @@ mmcode
 ```
 
 
-**要求**：Node.js ≥ 20；**不需要**装 MiniMax Code 桌面客户端（登录走浏览器授权）。
+**要求**：Node.js ≥ 20（仅源码运行方式需要）；**不需要**装 MiniMax Code 桌面客户端（登录走浏览器授权）。
 
 ## 多账号与 Web 管理页
 
@@ -196,6 +204,7 @@ $ mmcode keys revoke <id>
 | **签到区改紧凑** | 「自动签到」不再用表格：压成**一行概览 chip**（昨天签到 / 今日进度 / 下次签到 / 异常账号）+ **每账号一行**的明细（状态点 · 签到时刻 · 积分 · 下次签到 · 上次异常），纵向占用只有原来的三分之一；另有「仅看异常」一键过滤 |
 | **空状态有引导** | 没有账号 / 没有密钥 / 没有用量记录时，显示的是「为什么空 + 下一步做什么」的引导面板，而不是一行「暂无数据」或一条空白带 |
 | **破坏性操作可撤销** | 清空请求缓存、清空用量统计现在会先二次确认，执行后提示条里给一个「撤销」按钮（**10 分钟内有效**）。删除账号仍不可撤销，但同样会二次确认 |
+| **不再发布 npm 包（v0.12.0）** | 本工具**只通过 Docker 镜像与源码分发**，不再发布到 npm 仓库。`package.json` 里加了 `private: true` —— `npm publish` 会被 npm 直接拒绝（`EPRIVATE`），这是结构性保证，不靠人的记性。随之清掉的还有：`publishConfig` / `files` 两个只对 npm 打包有意义的字段、README 的 npm 徽章、以及「`npm i -g waygate-mmcode`」这条早已失效的安装路径（npm 上的 0.3.7 停留在两个月前，描述还写着早已废弃的 OpenAI 协议）。**npm 在本仓仍然只是构建工具**（`npm ci` / `npm run build`），不是分发渠道。 |
 | **session 诊断日志改为按需输出（v0.11.2）** | 反代**默认不再**打印每个请求的 session 相关字段 —— 那段是加 session 绑定时的临时排查代码，一直没删，结果每个请求都往日志里写一行，还把 session id、`metadata.user_id` 这类会话标识落进了日志文件。现在挂到 `--verbose` 开关下：排查绑定问题时 `mmcode serve --verbose` 打开即可，日常零开销、日志干净。 |
 | **M4 已正式上线（v0.11.2）** | 上游 `config.models` 与 `config.whitelist` 都已确认 `MiniMax-M4`（且排在 `model_order` 首位），内置清单里的「灰度」徽标随之摘掉 —— 它不再是「上游还没确认的候选」，而是一个正常可选的模型。徽标机制本身保留，下一个新型号进来时照样能用。 |
 | **模型清单如实标来源（v0.11.1）** | 「从上游刷新模型」现在会**真的区分两种情况**：上游拉到了就标「✓ 已从上游拉取」，拉不到就明说「⚠ 上游清单拉取失败」并显示本地内置回落清单 —— 以前不管拉没拉成功都弹「已从上游同步刷新」。清单同时读上游的 `config.models` 与 `config.whitelist`（新型号常先进 whitelist），并剔掉已下线的 **M2.7 系列**。 |
@@ -350,7 +359,7 @@ cat ~/.waygate/mmcode/admin.json
 要**固定版本**部署，把 `docker-compose.yml` 里的 `image` 改成具体版本标签：
 
 ```yaml
-image: ghcr.io/goldtest/mmmcode:0.11.2
+image: ghcr.io/goldtest/mmmcode:0.12.0
 ```
 
 - **一个端口**（8789）：反代、管理页、管理 API 全在里面。
@@ -431,6 +440,9 @@ MiniMax 的会话机制决定了**同一个账号同时只有一个有效会话*
 > 不是「能有几个会话」。同一个账号只要在别处登过一次，本工具手里的 refresh token 立刻作废。
 
 ## 命令
+
+下面用 `mmcode` 代指可执行文件 —— 源码运行时是 `node dist/index.js`；
+装成全局命令（`npm link`）后可以直接敲 `mmcode`。
 
 ```bash
 mmcode               # 启动反代（同 mmcode serve），打印模型 ID 与代理地址

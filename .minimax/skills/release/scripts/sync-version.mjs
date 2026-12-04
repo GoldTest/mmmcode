@@ -180,7 +180,7 @@ function apply(targetVersion) {
   console.log(`package.json      ${oldV} → ${targetVersion}`);
 
   /* 2. package-lock.json —— 根 package 与 packages[""] 两处版本号。
-        这两处必须与 package.json 一致（否则 `npm ci` 与 npm 包元数据会漂移），
+        这两处必须与 package.json 一致（否则 `npm ci` 会漂移），
         所以无条件改写，不做「旧版本匹配」判断。 */
   if (existsSync(LOCK)) {
     const lock = readJson(LOCK);

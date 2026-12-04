@@ -77,7 +77,7 @@ const MIME: Record<string, string> = {
  * 定位静态资源目录。
  *
  * 候选顺序：
- *   1. `dist/web/`（构建时复制进来的 —— npm 包里走这条）
+ *   1. `dist/web/`（构建时复制进来的 —— 镜像里走这条）
  *   2. 仓库根 `web/`（开发态直接 `node dist/index.js` 也能找到）
  *   3. `src/web/`（用 tsx 直接跑源码时的兜底）
  */

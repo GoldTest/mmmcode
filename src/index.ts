@@ -17,7 +17,7 @@ import { KeyRegistry } from './keys.js';
 import { InsightsLedger } from './insights.js';
 import { DEFAULT_WEB_PORT, runServeCommand, runWebCommand } from './web-cli.js';
 
-/* 版本从 package.json 读 —— 硬编码会与 npm 发布版本漂移（已踩过：package 升 0.1.2 而 CLI 仍显示 0.1.0）。 */
+/* 版本从 package.json 读 —— 硬编码会与发布版本漂移（已踩过：package 升 0.1.2 而 CLI 仍显示 0.1.0）。 */
 const VERSION = (createRequire(import.meta.url)('../package.json') as { version: string }).version;
 
 const log = (line: string) => process.stdout.write(`[mmcode] ${line}\n`);

@@ -17,7 +17,7 @@
 | `scripts/` | 构建辅助脚本（如 `copy-web.mjs`） |
 | `.github/workflows/` | CI（`ci.yml`）与镜像发布（`docker.yml`） |
 
-常用命令：
+常用命令（**npm 在这里只是构建工具**，不是分发渠道）：
 
 ```bash
 npm run typecheck   # tsc 类型检查
@@ -38,13 +38,13 @@ tag 才会发布正式镜像。
 ### 标准发布流程
 
 ```bash
-# 1. 改 package.json 的 version，与 tag 对齐（v0.11.2 ↔ "version": "0.11.2"）
+# 1. 改 package.json 的 version，与 tag 对齐（v0.12.0 ↔ "version": "0.12.0"）
 # 2. 提交并推送 main
 git add -A && git commit -m "..." && git push origin main
 
 # 3. 打 tag 并推送 —— 这一步才会真正发布镜像
-git tag -a v0.11.2 -m "v0.11.2"
-git push origin v0.11.2
+git tag -a v0.12.0 -m "v0.12.0"
+git push origin v0.12.0
 ```
 
 推送 tag 后，`.github/workflows/docker.yml` 自动完成：
@@ -53,7 +53,7 @@ git push origin v0.11.2
 产出的镜像标签：
 
 ```
-ghcr.io/goldtest/mmmcode:0.11.2      ← 正式版（由 tag 触发）
+ghcr.io/goldtest/mmmcode:0.12.0      ← 正式版（由 tag 触发）
 ghcr.io/goldtest/mmmcode:latest       ← 指向最新正式版
 ghcr.io/goldtest/mmmcode:main-<sha>   ← 推 main 时的临时构建
 ```
@@ -67,10 +67,11 @@ docker compose pull && docker compose up -d
 ```
 
 `docker-compose.yml` 默认使用 `ghcr.io/goldtest/mmmcode:latest`。
-要固定版本就把 `image` 改成具体版本标签（如 `ghcr.io/goldtest/mmmcode:0.11.2`）。
+要固定版本就把 `image` 改成具体版本标签（如 `ghcr.io/goldtest/mmmcode:0.12.0`）。
 
-> npm 包（`waygate-mmcode`）同步发布，但**改动镜像行为时不要只发 npm** ——
-> 用户跑的是镜像，tag 才是镜像的发布开关。
+> **本项目只通过 Docker 镜像与源码分发，不再发布 npm 包。**
+> `package.json` 里设了 `private: true`，`npm publish` 会被 npm 直接拒绝 ——
+> 想改分发渠道先改这里。`npm` 在本仓**只是构建工具**（`npm ci` / `npm run build`）。
 
 ### 推 tag 前的检查清单
 
