@@ -4,7 +4,7 @@
  * 与 `mmcode serve` 的分工：
  *   · `serve` = **纯反代**（不含管理页，默认 8788）；
  *   · `web`   = **反代 + 管理页 + 管理 API**（同一端口，默认 8789），给需要管理多账号的人用。
- * 两者共用同一个账号池（同一份 `accounts.json` 与同一套令牌），且均只暴露原生 Anthropic 兼容端点。
+ * 两者共用同一个账号池（同一份 `accounts.json` 与同一套令牌），默认提供原生 Anthropic 透传，同时兼容 OpenAI `/v1/chat/completions`。
  */
 
 import { resolveKey } from 'waygate-core';
@@ -72,8 +72,9 @@ function webHelp(version: string): string {
     '端点：',
     '  /                              管理页（需管理密钥登录）',
     '  /admin/api/*                   管理 API',
-    '  /v1/messages                   反代（Anthropic 原生透传）',
+    '  /v1/messages                   反代（默认 · Anthropic 原生透传）',
     '  /v1/messages/count_tokens      Token 计数（Anthropic 原生透传，与同会话对话共绑账号）',
+    '  /v1/chat/completions           反代（兼容 · OpenAI 协议转译至上游 Anthropic）',
     '  /v1/models                     模型列表',
     '  /healthz                       健康检查（不鉴权）',
     '',
@@ -98,7 +99,7 @@ interface ServeReadyInfo {
   models: Array<{ id: string; displayName?: string; tag?: string | null; source?: string }>;
 }
 
-/** `mmcode serve` 人读启动横幅（纯 Anthropic 协议，不含 OpenAI 提示）。 */
+/** `mmcode serve` 人读启动横幅（默认 Anthropic 协议，同时标注兼容 OpenAI）。 */
 function renderServeReady(r: ServeReadyInfo): string {
   const origin = originUrl(r.host, r.port);
   const lines: string[] = [];
@@ -106,7 +107,7 @@ function renderServeReady(r: ServeReadyInfo): string {
   lines.push('');
   lines.push(`凭证    ${r.credential.ok ? '✓' : '✗'} ${r.credential.detail}`);
   lines.push(`上游    ${r.upstream}`);
-  lines.push(`代理    ${origin}      （Anthropic 客户端如 Claude Code 填此地址，会自动补 /v1）`);
+  lines.push(`代理    ${origin}      （默认 Anthropic 客户端如 Claude Code 填此地址；OpenAI 客户端填 ${origin}/v1）`);
   lines.push(`密钥    ${r.key}`);
   if (r.host === '0.0.0.0' || r.host === '::') {
     lines.push('');
@@ -124,13 +125,13 @@ function renderServeReady(r: ServeReadyInfo): string {
     lines.push(`  ${m.id}${hint}${mark}`);
   }
   lines.push('');
-  lines.push('把上面的「代理地址 + 密钥」填进 Claude Code 或 Anthropic SDK 即可。');
-  lines.push('端点：POST /v1/messages · POST /v1/messages/count_tokens · GET /v1/models');
+  lines.push('默认使用 Anthropic 原生协议（Claude Code / Anthropic SDK），同时也兼容 OpenAI 客户端（/v1/chat/completions）。');
+  lines.push('端点：POST /v1/messages（默认）· POST /v1/messages/count_tokens · POST /v1/chat/completions（OpenAI 兼容）· GET /v1/models');
   lines.push('按 Ctrl+C 停止。');
   return lines.join('\n');
 }
 
-/** `mmcode serve --json` 机器可读输出（纯 Anthropic 协议）。 */
+/** `mmcode serve --json` 机器可读输出（默认 Anthropic，同时附带 OpenAI 兼容端点）。 */
 function renderServeReadyJson(r: ServeReadyInfo): string {
   const origin = originUrl(r.host, r.port);
   return JSON.stringify(
@@ -141,7 +142,9 @@ function renderServeReadyJson(r: ServeReadyInfo): string {
       upstream: r.upstream,
       origin,
       proxyUrl: origin,
+      defaultProtocol: 'anthropic',
       anthropicBaseUrl: origin,
+      openaiBaseUrl: `${origin}/v1`,
       key: r.key,
       credential: { ok: r.credential.ok, detail: r.credential.detail, source: r.credential.source ?? null },
       models: r.models.map((m) => ({
@@ -153,6 +156,7 @@ function renderServeReadyJson(r: ServeReadyInfo): string {
       endpoints: {
         anthropic: '/v1/messages',
         countTokens: '/v1/messages/count_tokens',
+        openai: '/v1/chat/completions',
         models: '/v1/models',
       },
     },
@@ -208,7 +212,7 @@ export async function runWebCommand(opts: WebCliOptions): Promise<number> {
   lines.push('─'.repeat(58));
   lines.push('');
   lines.push(`  管理页        ${base}/`);
-  lines.push(`  反代地址      ${base}    （Anthropic 客户端填此地址，勿带 /v1）`);
+  lines.push(`  反代地址      ${base}    （默认 Anthropic 填此地址；OpenAI 客户端填 ${base}/v1）`);
   lines.push(`  健康检查      ${base}/healthz`);
   lines.push('');
   lines.push(`  上游          ${opts.adapter.upstreamLabel}`);
@@ -264,7 +268,7 @@ export interface ServeCliOptions {
 /**
  * `mmcode serve` —— 纯反代（不含管理页）。
  *
- * 支持多把入站密钥（注册表里任意一把启用且未过期的都能通过）与纯 Anthropic 协议透传。
+ * 支持多把入站密钥（注册表里任意一把启用且未过期的都能通过），默认 Anthropic 透传并兼容 OpenAI。
  */
 export async function runServeCommand(opts: ServeCliOptions): Promise<number> {
   const log = (line: string) => process.stdout.write(line + '\n');

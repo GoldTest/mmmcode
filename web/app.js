@@ -2301,7 +2301,7 @@ function renderClientSetup() {
 
   el.innerHTML = `
     <div class="setup-item">
-      <div class="setup-label">反代 Base URL（填进 Claude Code 等 Anthropic 客户端，不要带 /v1）</div>
+      <div class="setup-label">反代 Base URL（默认 Anthropic 客户端填此地址勿带 /v1；OpenAI 客户端请加 /v1）</div>
       <div class="setup-value">
         <code>${escapeHtml(baseUrl)}</code>
         <span class="copy-slot"></span>
@@ -2347,6 +2347,15 @@ curl ${baseUrl}/v1/messages/count_tokens \\
   -d '{"model":"MiniMax-M3","messages":[{"role":"user","content":"你好"}]}'`;
   const anthropicEl = $('#snippet-anthropic');
   if (anthropicEl) anthropicEl.textContent = anthropicSnippet;
+
+  const openaiSnippet =
+`# Base URL: ${baseUrl}/v1   API Key: ${apiKey}
+curl ${baseUrl}/v1/chat/completions \\
+  -H "Authorization: Bearer ${apiKey}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"MiniMax-M4","messages":[{"role":"user","content":"你好"}]}'`;
+  const openaiEl = $('#snippet-openai');
+  if (openaiEl) openaiEl.textContent = openaiSnippet;
 }
 
 /**
@@ -2437,7 +2446,7 @@ function renderProxyDetails() {
     <dt>最小可用积分</dt><dd><b>${escapeHtml(String(c.creditsThreshold ?? '—'))}</b>（低于此值冻结账号）</dd>
     <dt>优先级分层</dt><dd>${renderTiers(c.tiers)}</dd>
     <dt>入站鉴权模式</dt><dd>多密钥注册表隔离，支持单独吊销</dd>
-    <dt>协议与透传方式</dt><dd>纯 Anthropic 原生协议直通（含 /v1/messages 与 /v1/messages/count_tokens）</dd>`;
+    <dt>协议与透传方式</dt><dd>默认 Anthropic 原生直通（/v1/messages、/v1/messages/count_tokens），同时兼容 OpenAI（/v1/chat/completions）</dd>`;
 }
 
 /** 把优先级分层数组拼成「P0: a1、a2 ｜ P1: b1」这样的一行。 */

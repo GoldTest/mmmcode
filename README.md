@@ -31,7 +31,7 @@ Claude Code、Anthropic SDK、任何支持自定义 `ANTHROPIC_BASE_URL` 的工�
 - **零配置接入** —— 一条命令起服务，打印出「代理地址 + 密钥 + 模型 ID」
 - **浏览器授权登录** —— `mmcode login` 打印一个链接，点开授权即可；**不需要装桌面客户端**，
   服务器上也能自助登录（这正是它相比「读本机登录态」方案的用处）
-- **原生 Anthropic 透传** —— 支持 `POST /v1/messages`（含流式 SSE、`thinking`、`cache_control`）与 `POST /v1/messages/count_tokens`（以及去 `/v1` 前缀的 `/messages`、`/messages/count_tokens`），零协议翻译损耗
+- **默认原生 Anthropic 透传，兼顾 OpenAI 兼容** —— 默认提供 `POST /v1/messages`（含流式 SSE、`thinking`、`cache_control`）与 `POST /v1/messages/count_tokens` 原生直通；同时提供 OpenAI 兼容接口 `POST /v1/chat/completions`（含 `/chat/completions`，自动双向转译至上游 Anthropic）与 `GET /v1/models`
 - **多账号 + 智能调度** —— 账号按**优先级分层**、同层按剩余积分**加权随机分配**；**按 session 1:1 粘住账号**（`count_tokens` 与同会话对话落在同一账号）保住上游缓存，额度耗尽时可无缝滑动
 - **用量洞察面板** —— 看清**每个账号**分别烧了多少 token（输入 / 输出 / 缓存命中），按模型与按天拆分
 - **自动签到可随机化** —— 国内 / 海外**两套独立计划**（各带时区），签到时刻可在设定时间**前后随机**，每个账号各一个落点
@@ -531,12 +531,17 @@ export CLAUDE_CODE_USE_BEDROCK="false"
 
 暴露的端点（均兼容去 `/v1` 前缀）：
 
-- `POST /v1/messages`（及 `/messages`）—— 原生 Anthropic 消息接口，完整透传 SSE、`thinking`、`cache_control` 与 `tools`
+- `POST /v1/messages`（及 `/messages`）—— **默认**，原生 Anthropic 消息接口，完整透传 SSE、`thinking`、`cache_control` 与 `tools`
 - `POST /v1/messages/count_tokens`（及 `/messages/count_tokens`）—— 原生 Anthropic Token 计数透传，并与同会话对话一对一绑定同一账号
+- `POST /v1/chat/completions`（及 `/chat/completions`）—— **OpenAI 兼容接口**，自动将请求/响应（含流式 SSE、`tool_calls`、`reasoning_content`）转译至上游 Anthropic 协议
 - `GET /v1/models`（及 `/models`）—— 可用模型列表
 - `GET /healthz` —— 健康检查
 
-> 本工具仅支持 **Anthropic 协议**，不再支持 OpenAI `/v1/chat/completions`（调用将返回 404 Anthropic `not_found_error`）。
+**OpenAI 兼容客户端（Cursor / Cherry Studio / OpenAI SDK）**
+
+- Base URL：`http://127.0.0.1:8788/v1`（或统一服务 `http://127.0.0.1:8789/v1`）
+- API Key：启动时打印的 `sk-mmcode-…`（`Authorization: Bearer <key>`）
+- 模型：模型 ID（如 `MiniMax-M4`、`MiniMax-M3`）
 
 支持流式（SSE）与非流式（`stream: false`）两种响应模式。
 

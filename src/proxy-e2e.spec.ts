@@ -1,12 +1,13 @@
 /**
- * 反代链路端到端测试（纯 Anthropic 协议版）。
+ * 反代链路端到端测试（默认原生 Anthropic 协议 + OpenAI Chat Completions 兼容）。
  *
- * 重点守五件事：
+ * 重点守六件事：
  *   ① 原生 Anthropic `/v1/messages`（及 `/messages`）流式与非流式透传，保留 `system` blocks、`cache_control`、`thinking`、`tools`；
  *   ② 原生 `/v1/messages/count_tokens`（及 `/messages/count_tokens`）透传与请求记录；
  *   ③ 同一 session 先调 `count_tokens` 再调 `/v1/messages` 一对一绑定同一个账号（含显式 `x-session-id` / `metadata` 与无显式 id 的推导绑定），
  *      并遵守 `max-cache` 锁定与 `balanced` 换号规则；
- *   ④ OpenAI `/v1/chat/completions` 与 `/chat/completions` 彻底下线，返回 404 Anthropic `not_found_error`；
+ *   ④ OpenAI `/v1/chat/completions` 与 `/chat/completions` 兼容转译（流式/非流式、`tool_calls`、`reasoning_content`、OpenAI 错误形状），
+ *      且默认未匹配路由仍回 Anthropic 404 `not_found_error`；
  *   ⑤ 用量记账与缓存命中率准确，且 `count_tokens` 不虚增 `InsightsLedger` 与 `output.usage`。
  */
 
@@ -232,10 +233,51 @@ describe('session 诊断日志：默认不打印（防止会话标识泄漏进�
     }
   });
 });
-describe('反代端到端：纯 Anthropic 协议与下线 OpenAI 协议', () => {
-  it('★ OpenAI /v1/chat/completions 与 /chat/completions 均返回 404 Anthropic not_found_error', async () => {
+describe('反代端到端：默认 Anthropic 协议与 OpenAI 兼容端点', () => {
+  it('★ 未知端点仍默认返回 404 Anthropic not_found_error', async () => {
     const h = await startHarness(['a1']);
     stubUpstream();
+
+    const res = await fetch(`http://127.0.0.1:${h.port}/v1/unknown-endpoint`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${h.key}`,
+      },
+      body: JSON.stringify({ model: 'MiniMax-M3', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(res.status).toBe(404);
+    const err = (await res.json()) as { type: string; error: { type: string; message: string } };
+    expect(err.type).toBe('error');
+    expect(err.error.type).toBe('not_found_error');
+    expect(err.error.message).toContain('Anthropic');
+    await h.close();
+  });
+
+  it('★ OpenAI /v1/chat/completions 与 /chat/completions 非流式兼容转译、默认 stream=false 与用量记账', async () => {
+    const h = await startHarness(['a1']);
+    const captures = stubUpstream(async () => {
+      return new Response(
+        JSON.stringify({
+          id: 'msg_oai_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'MiniMax-M4',
+          content: [
+            { type: 'thinking', thinking: '思考过程' },
+            { type: 'text', text: '北京今天晴。' },
+          ],
+          stop_reason: 'end_turn',
+          usage: {
+            input_tokens: 80,
+            cache_creation_input_tokens: 10,
+            cache_read_input_tokens: 30,
+            output_tokens: 20,
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
 
     for (const path of ['/v1/chat/completions', '/chat/completions']) {
       const res = await fetch(`http://127.0.0.1:${h.port}${path}`, {
@@ -244,14 +286,118 @@ describe('反代端到端：纯 Anthropic 协议与下线 OpenAI 协议', () => 
           'content-type': 'application/json',
           authorization: `Bearer ${h.key}`,
         },
-        body: JSON.stringify({ model: 'MiniMax-M3', messages: [{ role: 'user', content: 'hi' }] }),
+        body: JSON.stringify({
+          model: 'MiniMax-M4',
+          messages: [
+            { role: 'system', content: '你是天气助手' },
+            { role: 'user', content: '查北京天气' },
+          ],
+          max_completion_tokens: 512,
+        }),
       });
-      expect(res.status).toBe(404);
-      const err = (await res.json()) as { type: string; error: { type: string; message: string } };
-      expect(err.type).toBe('error');
-      expect(err.error.type).toBe('not_found_error');
-      expect(err.error.message).toContain('Anthropic');
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as {
+        id: string;
+        object: string;
+        model: string;
+        choices: Array<{
+          message: { role: string; content: string; reasoning_content?: string };
+          finish_reason: string;
+        }>;
+        usage: {
+          prompt_tokens: number;
+          completion_tokens: number;
+          total_tokens: number;
+          prompt_tokens_details?: { cached_tokens: number };
+        };
+      };
+      expect(data.object).toBe('chat.completion');
+      expect(data.model).toBe('MiniMax-M4');
+      expect(data.choices[0]!.message.role).toBe('assistant');
+      expect(data.choices[0]!.message.content).toBe('北京今天晴。');
+      expect(data.choices[0]!.message.reasoning_content).toBe('思考过程');
+      expect(data.choices[0]!.finish_reason).toBe('stop');
+      expect(data.usage.prompt_tokens).toBe(120);
+      expect(data.usage.completion_tokens).toBe(20);
+      expect(data.usage.total_tokens).toBe(140);
+      expect(data.usage.prompt_tokens_details?.cached_tokens).toBe(30);
     }
+
+    expect(captures).toHaveLength(2);
+    expect(captures[0]!.url).toContain('/mavis/api/v1/llm/v1/messages');
+    const sent0 = JSON.parse(captures[0]!.body) as Record<string, unknown>;
+    expect(sent0.system).toBe('你是天气助手');
+    expect(sent0.stream).toBe(false);
+    expect(sent0.max_tokens).toBe(512);
+
+    const snapshot = h.insights.snapshot();
+    expect(snapshot).toHaveLength(1);
+    expect(snapshot[0]!.requests).toBe(2);
+    expect(snapshot[0]!.promptTokens).toBe(240);
+    expect(snapshot[0]!.cachedTokens).toBe(60);
+
+    const items = h.requests.list().items;
+    expect(items[0]!.transit?.protocol).toBe('anthropic');
+    await h.close();
+  });
+
+  it('★ OpenAI /v1/chat/completions 流式 SSE（含 tool_calls / reasoning_content / usage）与 OpenAI 错误格式', async () => {
+    const h = await startHarness(['a1']);
+    stubUpstream(async () => {
+      const sse =
+        'event: message_start\n' +
+        'data: {"type":"message_start","message":{"id":"msg_s2","type":"message","role":"assistant","model":"MiniMax-M4","content":[],"stop_reason":null,"usage":{"input_tokens":50,"output_tokens":0,"cache_read_input_tokens":10}}}\n\n' +
+        'event: content_block_delta\n' +
+        'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"想"}}\n\n' +
+        'event: content_block_delta\n' +
+        'data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"好"}}\n\n' +
+        'event: content_block_start\n' +
+        'data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"call_9","name":"ping","input":{}}}\n\n' +
+        'event: content_block_delta\n' +
+        'data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"n\\":1}"}}\n\n' +
+        'event: message_delta\n' +
+        'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":12}}\n\n' +
+        'event: message_stop\n' +
+        'data: {"type":"message_stop"}\n\n';
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    });
+
+    const streamRes = await fetch(`http://127.0.0.1:${h.port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${h.key}`,
+      },
+      body: JSON.stringify({
+        model: 'MiniMax-M4',
+        stream: true,
+        stream_options: { include_usage: true },
+        messages: [{ role: 'user', content: '执行 ping' }],
+      }),
+    });
+    expect(streamRes.status).toBe(200);
+    expect(streamRes.headers.get('content-type')).toContain('text/event-stream');
+    const sseText = await streamRes.text();
+    expect(sseText).toContain('"object":"chat.completion.chunk"');
+    expect(sseText).toContain('"reasoning_content":"想"');
+    expect(sseText).toContain('"content":"好"');
+    expect(sseText).toContain('"name":"ping"');
+    expect(sseText).toContain('"finish_reason":"tool_calls"');
+    expect(sseText).toContain('"prompt_tokens":60');
+    expect(sseText).toContain('data: [DONE]');
+
+    /* OpenAI 路由鉴权失败应返回 OpenAI 格式的 401 错误 */
+    const unauth = await fetch(`http://127.0.0.1:${h.port}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer bad-key' },
+      body: JSON.stringify({ model: 'MiniMax-M4', messages: [{ role: 'user', content: 'hi' }] }),
+    });
+    expect(unauth.status).toBe(401);
+    const errJson = (await unauth.json()) as { error: { type: string; code: string; param: null } };
+    expect(errJson.error.type).toBe('authentication_error');
+    expect(errJson.error.code).toBe('invalid_api_key');
+    expect(errJson.error.param).toBeNull();
+
     await h.close();
   });
 

@@ -174,7 +174,7 @@
         <div id="key-list" class="keys hidden"></div>
         <div id="keys-empty" class="empty hidden">
           <p class="empty-title">还没有客户端密钥</p>
-          <p class="empty-desc">生成一把入站密钥，配置到 Claude Code 或其他 Anthropic 兼容客户端，即可开始转发。</p>
+          <p class="empty-desc">生成一把入站密钥，配置到 Claude Code（默认 Anthropic）或 OpenAI 兼容客户端，即可开始转发。</p>
           <div class="empty-actions">
             <button id="btn-empty-new-key" class="primary sm">生成新密钥</button>
           </div>
@@ -235,10 +235,10 @@
           </div>
         </div>
         <div class="panel-body">
-          <h3 class="section-title">Anthropic 原生透传端点</h3>
+          <h3 class="section-title">支持的反代端点（默认 Anthropic 原生透传，兼容 OpenAI）</h3>
           <div class="cards endpoint-cards">
             <div class="card">
-              <b>Anthropic 消息端点</b>
+              <b>Anthropic 消息端点（默认）</b>
               <code>POST /v1/messages</code>
               <p class="muted small">供 Claude Code 等 Anthropic 客户端使用，原生透传 SSE、thinking 与 cache_control。</p>
             </div>
@@ -248,9 +248,14 @@
               <p class="muted small">预估输入 token 数，并与同一会话的后续对话一对一绑定同一个账号。</p>
             </div>
             <div class="card">
+              <b>OpenAI 兼容端点</b>
+              <code>POST /v1/chat/completions</code>
+              <p class="muted small">供 Cursor、Cherry Studio 等 OpenAI 客户端使用，自动转为上游 Anthropic 协议并支持流式 SSE。</p>
+            </div>
+            <div class="card">
               <b>模型列表端点</b>
               <code>GET /v1/models</code>
-              <p class="muted small">返回可用模型清单。</p>
+              <p class="muted small">返回可用模型清单（同时兼容 Anthropic 与 OpenAI 客户端）。</p>
             </div>
           </div>
 
@@ -614,10 +619,17 @@
           </div>
           <div class="snippet">
             <div class="snippet-head">
-              <span class="snippet-title">Anthropic SDK / curl（含 count_tokens）</span>
+              <span class="snippet-title">Anthropic SDK / curl（含 count_tokens，默认）</span>
               <button class="copy-btn ghost sm" data-copy-target="snippet-anthropic">复制</button>
             </div>
             <pre id="snippet-anthropic" class="code-block"></pre>
+          </div>
+          <div class="snippet">
+            <div class="snippet-head">
+              <span class="snippet-title">OpenAI 兼容（Cursor / Cherry Studio / curl）</span>
+              <button class="copy-btn ghost sm" data-copy-target="snippet-openai">复制</button>
+            </div>
+            <pre id="snippet-openai" class="code-block"></pre>
           </div>
         </div>
 

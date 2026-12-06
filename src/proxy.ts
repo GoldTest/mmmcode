@@ -1,19 +1,15 @@
 /**
- * 入站鉴权与原生 Anthropic 反代处理器。
+ * 入站鉴权与反代处理器（默认原生 Anthropic，同时兼容 OpenAI Chat Completions）。
  *
- * ## 为什么不再经过 `waygate-core` 的 `startServer` 环回
- * 此前由于同时兼容 OpenAI 与 Anthropic，入站请求必须进 `waygate-core` 做
- * `Anthropic → OpenAI → Anthropic` 往返翻译，不仅产生一次本机环回，还会丢失
- * `cache_read_input_tokens`、`thinking` 块、`cache_control` 等原生字段，也不支持
- * `/v1/messages/count_tokens`。
- *
- * 现在上游接口本身就是原生 Anthropic 协议，本仓也全面聚焦纯 Anthropic 协议，
- * 因此本文件直接承担 HTTP 收发与多密钥鉴权：
- *   - `POST /v1/messages`（及 `/messages`）→ `adapter.messages()`
- *   - `POST /v1/messages/count_tokens`（及 `/messages/count_tokens`）→ `adapter.countTokens()`
- *   - `GET  /v1/models`（及 `/models`）→ `adapter.listModels()`
- *   - `GET  /healthz` → 健康检查（无鉴权）
- *   - `/v1/chat/completions` 与 `/chat/completions` 等非 Anthropic 路由 → 404 `not_found_error`
+ * ## 协议支持
+ *   - 默认（原生 Anthropic 直通，零协议损耗）：
+ *     - `POST /v1/messages`（及 `/messages`）→ `adapter.messages()`
+ *     - `POST /v1/messages/count_tokens`（及 `/messages/count_tokens`）→ `adapter.countTokens()`
+ *   - 兼容（OpenAI Chat Completions 转译至上游 Anthropic）：
+ *     - `POST /v1/chat/completions`（及 `/chat/completions`）→ OpenAI ↔ Anthropic 双向转译后走 `adapter.messages()`
+ *   - 公共：
+ *     - `GET  /v1/models`（及 `/models`）→ `adapter.listModels()`
+ *     - `GET  /healthz` → 健康检查（无鉴权）
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -28,6 +24,14 @@ import {
   parseAnthropicUsage,
   type StreamUsage,
 } from './protocol/usage.js';
+import {
+  anthropicMessageToOpenAi,
+  anthropicToOpenAiSse,
+  openAiMessageToSseText,
+  openAiToAnthropicBody,
+  summarizeOpenAiSse,
+  toOpenAiErrorBody,
+} from './protocol/openai.js';
 import type { RequestStore } from './requests.js';
 import { findExplicitSessionId, type RequestContext } from './session.js';
 
@@ -86,6 +90,23 @@ function sendAnthropicError(res: ServerResponse, status: number, message: string
     }
   }
   sendJson(res, status, toAnthropicErrorBody(status, message));
+}
+
+/** OpenAI 形状的错误体（`{ error: { message, type, param, code } }`）。 */
+function sendOpenAiError(res: ServerResponse, status: number, message: string, rawBody?: string): void {
+  sendJson(res, status, toOpenAiErrorBody(status, message, rawBody));
+}
+
+/** 按当前接口协议发送错误响应（默认 Anthropic）。 */
+function sendProtocolError(
+  res: ServerResponse,
+  useOpenAi: boolean,
+  status: number,
+  message: string,
+  rawBody?: string,
+): void {
+  if (useOpenAi) sendOpenAiError(res, status, message, rawBody);
+  else sendAnthropicError(res, status, message, rawBody);
 }
 
 /** 读取入站请求体（带字节上限保护，防止大请求把堆外内存打爆）。 */
@@ -259,6 +280,12 @@ export function createProxyHandler(
     const keyName = keyEntry?.name ?? (provided ? '默认' : null);
     const keyMasked = provided ? maskInboundKey(provided) : null;
 
+    /* 路径归一：兼容带 `/v1` 与不带 `/v1` 的前缀（如 Claude Code / OpenAI 客户端各自补 `/v1`）。 */
+    const route = path.startsWith('/v1/') ? path.slice(3) : path;
+    const isMessages = route === '/messages' && method === 'POST';
+    const isCountTokens = route === '/messages/count_tokens' && method === 'POST';
+    const isChatCompletions = route === '/chat/completions' && method === 'POST';
+
     /* 入站鉴权。 */
     if (!keys.accepts(provided)) {
       const message = '入站密钥缺失或不正确（x-api-key 或 Authorization: Bearer <key>）';
@@ -276,13 +303,10 @@ export function createProxyHandler(
         durationMs: Date.now() - startTime,
         error: message,
       });
-      sendAnthropicError(res, 401, message);
+      sendProtocolError(res, isChatCompletions, 401, message);
       return;
     }
     maybeMark(provided);
-
-    /* 路径归一：兼容带 `/v1` 与不带 `/v1` 的前缀（如 Claude Code 仅填 origin 时会自动补 `/v1`）。 */
-    const route = path.startsWith('/v1/') ? path.slice(3) : path;
 
     /* ── GET /v1/models ── */
     if (route === '/models' && method === 'GET') {
@@ -305,11 +329,8 @@ export function createProxyHandler(
       return;
     }
 
-    const isMessages = route === '/messages' && method === 'POST';
-    const isCountTokens = route === '/messages/count_tokens' && method === 'POST';
-
-    if (!isMessages && !isCountTokens) {
-      const msg = `未知或不支持的端点：${method} ${path}（本服务仅支持 Anthropic 协议：POST /v1/messages、POST /v1/messages/count_tokens、GET /v1/models）`;
+    if (!isMessages && !isCountTokens && !isChatCompletions) {
+      const msg = `未知或不支持的端点：${method} ${path}（默认支持 Anthropic 协议：POST /v1/messages、POST /v1/messages/count_tokens、GET /v1/models；同时兼容 OpenAI 协议：POST /v1/chat/completions）`;
       requests?.add({
         id: reqId,
         timestamp: startTime,
@@ -348,7 +369,7 @@ export function createProxyHandler(
         durationMs: Date.now() - startTime,
         error: bodyRead.message,
       });
-      if (!res.headersSent) sendAnthropicError(res, bodyRead.status, bodyRead.message);
+      if (!res.headersSent) sendProtocolError(res, isChatCompletions, bodyRead.status, bodyRead.message);
       return;
     }
 
@@ -377,7 +398,7 @@ export function createProxyHandler(
         input: reqBodyStr ? { raw: reqBodyStr.slice(0, 4000) } : null,
         error: msg,
       });
-      sendAnthropicError(res, 400, msg);
+      sendProtocolError(res, isChatCompletions, 400, msg);
       return;
     }
 
@@ -399,12 +420,13 @@ export function createProxyHandler(
         input: { raw: parsed },
         error: msg,
       });
-      sendAnthropicError(res, 400, msg);
+      sendProtocolError(res, isChatCompletions, 400, msg);
       return;
     }
 
-    if (!Array.isArray(parsed.messages) || (isMessages && parsed.messages.length === 0)) {
-      const msg = isMessages ? 'messages 为必填项且不能为空数组' : 'messages 为必填项且必须是数组';
+    const requiresNonEmptyMessages = isMessages || isChatCompletions;
+    if (!Array.isArray(parsed.messages) || (requiresNonEmptyMessages && parsed.messages.length === 0)) {
+      const msg = requiresNonEmptyMessages ? 'messages 为必填项且不能为空数组' : 'messages 为必填项且必须是数组';
       requests?.add({
         id: reqId,
         timestamp: startTime,
@@ -421,11 +443,11 @@ export function createProxyHandler(
         input: { model: modelName, raw: parsed },
         error: msg,
       });
-      sendAnthropicError(res, 400, msg);
+      sendProtocolError(res, isChatCompletions, 400, msg);
       return;
     }
 
-    const wantsStream = isMessages && parsed.stream === true;
+    const wantsStream = (isMessages || isChatCompletions) && parsed.stream === true;
     const ctx: RequestContext = {
       sessionId: findExplicitSessionId(req.headers, parsed),
       keyId: keyId ?? undefined,
@@ -505,11 +527,18 @@ export function createProxyHandler(
     };
     res.on('close', onResClose);
 
+    const maxTokensInput =
+      typeof parsed.max_completion_tokens === 'number'
+        ? parsed.max_completion_tokens
+        : typeof parsed.max_tokens === 'number'
+          ? parsed.max_tokens
+          : undefined;
+
     const inputRecord = {
       messages: parsed.messages as Array<{ role: string; content: unknown }>,
       model: modelName,
       temperature: typeof parsed.temperature === 'number' ? parsed.temperature : undefined,
-      max_tokens: typeof parsed.max_tokens === 'number' ? parsed.max_tokens : undefined,
+      max_tokens: maxTokensInput,
       raw: parsed,
     };
 
@@ -560,7 +589,286 @@ export function createProxyHandler(
         return;
       }
 
-      /* ── POST /v1/messages ── */
+      /* ── POST /v1/chat/completions（OpenAI 兼容接口 → 转为上游 Anthropic）── */
+      if (isChatCompletions) {
+        let anthropicBody: Record<string, unknown>;
+        try {
+          anthropicBody = openAiToAnthropicBody(parsed);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          requests?.add({
+            id: reqId,
+            timestamp: startTime,
+            method,
+            path,
+            clientIp,
+            keyId,
+            keyName,
+            keyMasked,
+            model: modelName,
+            stream: wantsStream,
+            status: 400,
+            durationMs: Date.now() - startTime,
+            input: inputRecord,
+            error: msg,
+          });
+          sendOpenAiError(res, 400, msg);
+          return;
+        }
+
+        const includeUsage = Boolean(
+          parsed.stream_options &&
+            typeof parsed.stream_options === 'object' &&
+            (parsed.stream_options as { include_usage?: unknown }).include_usage === true,
+        );
+        const result = await adapter.messages(anthropicBody, ac.signal, ctx);
+
+        if (wantsStream) {
+          if (result.stream) {
+            res.writeHead(result.status, {
+              'content-type': 'text/event-stream; charset=utf-8',
+              'cache-control': 'no-cache',
+              connection: 'keep-alive',
+              'x-accel-buffering': 'no',
+            });
+
+            const resChunks: Buffer[] = [];
+            let resBytes = 0;
+            let firstByteAt: number | null = null;
+            let streamError: string | undefined;
+
+            const openAiStream = result.stream.pipeThrough(
+              anthropicToOpenAiSse(modelName, { includeUsage }),
+            );
+            const reader = openAiStream.getReader();
+            try {
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (firstByteAt === null) firstByteAt = Date.now();
+                if (value && value.byteLength > 0) {
+                  const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+                  if (resBytes < MAX_CAPTURE_BYTES) {
+                    resChunks.push(buf);
+                    resBytes += buf.length;
+                  }
+                  if (!res.destroyed && !res.writableEnded) {
+                    res.write(buf);
+                  }
+                }
+              }
+            } catch (err) {
+              if (!ac.signal.aborted) {
+                streamError = err instanceof Error ? err.message : String(err);
+                log(`[流错误] ${streamError}`);
+                if (!res.destroyed && !res.writableEnded) {
+                  res.write(`data: ${JSON.stringify(toOpenAiErrorBody(502, streamError))}\n\n`);
+                  res.write('data: [DONE]\n\n');
+                }
+              }
+            } finally {
+              reader.releaseLock();
+              if (!res.writableEnded) res.end();
+            }
+
+            if (requests) {
+              const resBodyStr = Buffer.concat(resChunks).toString('utf8');
+              const summary = summarizeOpenAiSse(resBodyStr);
+              const recorded = pool?.getRequestUsage(reqId);
+              const usage = formatUsageForRecord(recorded ?? summary.fallbackUsage);
+              const accountUsed = pool?.getRequestAccount(reqId) ?? pool?.getLastUsedAccount() ?? null;
+
+              requests.add({
+                id: reqId,
+                timestamp: startTime,
+                method,
+                path,
+                clientIp,
+                keyId,
+                keyName,
+                keyMasked,
+                model: modelName,
+                stream: true,
+                status: result.status,
+                durationMs: Date.now() - startTime,
+                firstByteMs: firstByteAt === null ? null : firstByteAt - startTime,
+                transit: pool?.getRequestTransit(reqId) ?? null,
+                account: accountUsed,
+                input: inputRecord,
+                output: {
+                  text: summary.text || undefined,
+                  toolCalls: summary.toolCalls.length > 0 ? summary.toolCalls : undefined,
+                  usage,
+                  finish_reason: summary.finishReason,
+                  error: streamError,
+                },
+                error: streamError,
+              });
+            }
+            return;
+          }
+
+          /* 客户端要流式但上游返回了非流式 JSON：转成 OpenAI SSE 帧下发。 */
+          const rawBodyText = result.bodyText ?? '';
+          const firstByteAt = Date.now();
+          let openAiJson: Record<string, unknown> | null = null;
+          let errorMsg: string | undefined;
+          try {
+            const parsedRes = JSON.parse(rawBodyText) as Record<string, unknown>;
+            if (result.status >= 400 || parsedRes.type === 'error') {
+              const errObj = parsedRes.error as { message?: unknown } | undefined;
+              errorMsg = typeof errObj?.message === 'string' ? errObj.message : `HTTP ${result.status}`;
+            } else {
+              openAiJson = anthropicMessageToOpenAi(parsedRes, modelName);
+            }
+          } catch {
+            errorMsg = rawBodyText.slice(0, 500) || `HTTP ${result.status}`;
+          }
+
+          if (errorMsg || !openAiJson) {
+            const errStatus = result.status >= 400 ? result.status : 502;
+            sendOpenAiError(res, errStatus, errorMsg ?? '上游响应解析失败', rawBodyText);
+            requests?.add({
+              id: reqId,
+              timestamp: startTime,
+              method,
+              path,
+              clientIp,
+              keyId,
+              keyName,
+              keyMasked,
+              model: modelName,
+              stream: true,
+              status: errStatus,
+              durationMs: Date.now() - startTime,
+              firstByteMs: firstByteAt - startTime,
+              transit: pool?.getRequestTransit(reqId) ?? null,
+              account: pool?.getRequestAccount(reqId) ?? pool?.getLastUsedAccount() ?? null,
+              input: inputRecord,
+              error: errorMsg,
+            });
+            return;
+          }
+
+          const sseText = openAiMessageToSseText(openAiJson);
+          res.writeHead(result.status, {
+            'content-type': 'text/event-stream; charset=utf-8',
+            'cache-control': 'no-cache',
+            connection: 'keep-alive',
+            'x-accel-buffering': 'no',
+          });
+          res.end(sseText);
+
+          if (requests) {
+            const summary = summarizeOpenAiSse(sseText);
+            const recorded = pool?.getRequestUsage(reqId);
+            const usage = formatUsageForRecord(recorded ?? summary.fallbackUsage);
+            requests.add({
+              id: reqId,
+              timestamp: startTime,
+              method,
+              path,
+              clientIp,
+              keyId,
+              keyName,
+              keyMasked,
+              model: modelName,
+              stream: true,
+              status: result.status,
+              durationMs: Date.now() - startTime,
+              firstByteMs: firstByteAt - startTime,
+              transit: pool?.getRequestTransit(reqId) ?? null,
+              account: pool?.getRequestAccount(reqId) ?? pool?.getLastUsedAccount() ?? null,
+              input: inputRecord,
+              output: {
+                text: summary.text || undefined,
+                toolCalls: summary.toolCalls.length > 0 ? summary.toolCalls : undefined,
+                usage,
+                finish_reason: summary.finishReason,
+                raw: openAiJson,
+              },
+            });
+          }
+          return;
+        }
+
+        /* 非流式 OpenAI JSON 响应 */
+        const bodyText = result.bodyText ?? '';
+        const firstByteAt = Date.now();
+        let parsedAnthropic: Record<string, unknown> | null = null;
+        let openAiJson: Record<string, unknown> | null = null;
+        let responseText = '';
+        let toolCalls: unknown[] = [];
+        let finishReason: string | undefined;
+        let errorMsg: string | undefined;
+
+        try {
+          const json = JSON.parse(bodyText) as Record<string, unknown>;
+          parsedAnthropic = json;
+          if (result.status >= 400 || json.type === 'error') {
+            const errObj = json.error as { message?: unknown } | undefined;
+            errorMsg = typeof errObj?.message === 'string' ? errObj.message : JSON.stringify(json.error ?? json);
+          } else {
+            const extracted = extractAnthropicMessageText(json);
+            responseText = extracted.text;
+            finishReason = extracted.finishReason;
+            openAiJson = anthropicMessageToOpenAi(json, modelName);
+            const choiceMsg = (
+              (openAiJson.choices as Array<{ message?: { tool_calls?: unknown[] }; finish_reason?: string }> | undefined)?.[0]
+            );
+            toolCalls = choiceMsg?.message?.tool_calls ?? [];
+            if (choiceMsg?.finish_reason) finishReason = choiceMsg.finish_reason;
+          }
+        } catch {
+          errorMsg = bodyText.slice(0, 500) || `HTTP ${result.status}`;
+        }
+
+        if (errorMsg || !openAiJson) {
+          const errStatus = result.status >= 400 ? result.status : 502;
+          sendOpenAiError(res, errStatus, errorMsg ?? '上游响应解析失败', bodyText);
+        } else {
+          sendJson(res, result.status, openAiJson);
+        }
+
+        if (requests) {
+          const recorded = pool?.getRequestUsage(reqId);
+          const usage = formatUsageForRecord(
+            recorded ?? (parsedAnthropic ? parseAnthropicUsage(parsedAnthropic.usage) : null),
+          );
+          const accountUsed = pool?.getRequestAccount(reqId) ?? pool?.getLastUsedAccount() ?? null;
+
+          requests.add({
+            id: reqId,
+            timestamp: startTime,
+            method,
+            path,
+            clientIp,
+            keyId,
+            keyName,
+            keyMasked,
+            model: modelName,
+            stream: false,
+            status: errorMsg ? (result.status >= 400 ? result.status : 502) : result.status,
+            durationMs: Date.now() - startTime,
+            firstByteMs: firstByteAt - startTime,
+            transit: pool?.getRequestTransit(reqId) ?? null,
+            account: accountUsed,
+            input: inputRecord,
+            output: {
+              text: responseText || undefined,
+              toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+              usage,
+              finish_reason: finishReason,
+              error: errorMsg,
+              raw: openAiJson ?? parsedAnthropic ?? bodyText,
+            },
+            error: errorMsg || (result.status >= 400 ? `HTTP ${result.status}` : undefined),
+          });
+        }
+        return;
+      }
+
+      /* ── POST /v1/messages（默认 Anthropic 原生透传）── */
       const result = await adapter.messages(parsed, ac.signal, ctx, inboundHeaders);
 
       /* 流式 SSE 透传 */
@@ -748,7 +1056,7 @@ export function createProxyHandler(
 
       if (!ac.signal.aborted) {
         if (!res.headersSent) {
-          sendAnthropicError(res, status, message, rawBody);
+          sendProtocolError(res, isChatCompletions, status, message, rawBody);
         } else if (!res.writableEnded) {
           res.end();
         }

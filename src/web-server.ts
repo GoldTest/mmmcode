@@ -1,8 +1,8 @@
 /**
  * 统一 Web 服务 —— **一个端口**同时提供三样东西：
  *
- *   1. **反代**（`/v1/messages`、`/v1/messages/count_tokens`、`/v1/models`）
- *      —— 由 `createProxyHandler` 直接处理原生 Anthropic 协议透传（无内部环回）。
+ *   1. **反代**（`/v1/messages`、`/v1/messages/count_tokens`、`/v1/chat/completions`、`/v1/models`）
+ *      —— 由 `createProxyHandler` 直接处理（默认原生 Anthropic 协议透传，同时兼容 OpenAI 协议）。
  *
  *   2. **静态管理页**（`/`）—— 纯静态文件，无构建步骤。
  *
@@ -95,10 +95,10 @@ export function resolveWebRoot(): string | null {
 }
 
 /**
- * 反代路由判定：这些路径交给原生 Anthropic 反代处理器。
+ * 反代路由判定：这些路径交给反代处理器。
  *
- * 注意：故意把 `/chat/completions`（以及 `/v1/*`）也归入反代处理器，
- * 使其返回标准的 Anthropic 404 JSON 错误，而不是落入静态 SPA 回落返回 `index.html`。
+ * 注意：`/chat/completions` 与 `/v1/*` 均归入反代处理器，
+ * 由其统一完成 OpenAI / Anthropic 协议分发与对应格式的错误响应，避免落入静态 SPA 回落。
  */
 function isProxyPath(path: string): boolean {
   if (path.startsWith('/v1/')) return true;
