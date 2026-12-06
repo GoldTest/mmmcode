@@ -78,7 +78,7 @@ node dist/index.js
 ```
 
 ```
-途关 · MiniMax Code 反代 v0.12.2
+途关 · MiniMax Code 反代 v0.13.0
 
 凭证    ✓ access 有效约 187 分钟（账号 01a0d156…）
 上游    https://agent.minimax.cn  (Anthropic 原生透传)
@@ -197,6 +197,7 @@ $ mmcode keys revoke <id>
 
 | 改动 | 说明 |
 | --- | --- |
+| **新增 OpenAI 兼容接口（v0.13.0）** | 默认仍保持原生 Anthropic 透传（`/v1/messages`、`/v1/messages/count_tokens`），同时新增 OpenAI 兼容端点 `POST /v1/chat/completions`（含 `/chat/completions`），自动将请求/响应（含流式 SSE、`tool_calls`、`reasoning_content` 与缓存命中 usage）双向转译至上游 Anthropic 协议，Cursor、Cherry Studio 等 OpenAI 客户端可直接接入 |
 | **单行账号与额度条（v0.10.0）** | 每个账号压缩为**单行**紧凑条目，提供分段**剩余总额度条**（3 天内快过期批次用红色突出），默认按**剩余总额度从高到低**排序（可切临期优先 / 分配概率 / 手动拖动），移除上移/下移按钮；「自动令牌刷新」默认折叠 |
 | **账号池可视高度固定（v0.10.1）** | 「账号池管理」的账号列表可视高度固定为 **6.5 个账号**（6 个整行 + 第 7 行的半行），不再随视口高度忽大忽小；行高由页面**实测**得出，窄屏下卡片换行变高时依然是 6.5 个账号 |
 | **暂停与冻结分清（v0.11.0）** | 账号卡上**单独一行显示冻结原因**（余额不足 / 上游 429 等），429 自愈窗口也标出自动回池时间；「暂停」与「冻结」按钮补上悬停提示 —— 两者后台行为不同：**暂停会连自动签到一起停，冻结照常签到攒积分** |
@@ -362,7 +363,7 @@ cat ~/.waygate/mmcode/admin.json
 要**固定版本**部署，把 `docker-compose.yml` 里的 `image` 改成具体版本标签：
 
 ```yaml
-image: ghcr.io/goldtest/mmmcode:0.12.2
+image: ghcr.io/goldtest/mmmcode:0.13.0
 ```
 
 - **一个端口**（8789）：反代、管理页、管理 API 全在里面。
