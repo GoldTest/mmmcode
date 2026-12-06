@@ -289,6 +289,45 @@ describe('测活功能 (probeAccount / probeAllAccounts)', () => {
     expect(pool.available().map((a) => a.record.name)).toEqual(['ok-acc']);
   });
 
+  it('测活失败：失败原因完整可读，request_id 不再被截断', async () => {
+    const store = new AccountStore();
+    seedAccount(store, 'broken');
+    const pool = new AccountPool(store);
+    const requests = new RequestStore();
+
+    /* 上游真实返回的错误体 —— 长度超过 120 字符，
+       旧的 `slice(0, 120)` 正好把 request_id 切在半截。 */
+    const upstreamBody = JSON.stringify({
+      type: 'error',
+      error: { type: 'insufficient_balance_error', message: 'insufficient balance (1008)' },
+      request_id: '0764624ba3b793a61422da88db9aeb6d',
+    });
+
+    const mockFetch: typeof fetch = () =>
+      Promise.resolve(
+        new Response(upstreamBody, {
+          status: 402,
+          headers: { 'content-type': 'application/json', 'x-request-id': 'f411ea7d8494ea26bdc8ef44d432e6dc' },
+        }),
+      );
+
+    const res = await probeAccount(pool, pool.get('broken')!, { fetchImpl: mockFetch, requests });
+
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe('error');
+    /* 失败原因要能直接读懂，而不是一坨被截断的 JSON。 */
+    expect(res.message).toContain('insufficient_balance_error');
+    expect(res.message).toContain('insufficient balance (1008)');
+    /* 完整 request_id —— 修复前这里只会剩下 '0764'。 */
+    expect(res.message).toContain('0764624ba3b793a61422da88db9aeb6d');
+
+    /* 请求记录里也要落一份完整的 upstreamRequestId。 */
+    const item = requests.list().items[0]!;
+    expect(item.status).toBe(402);
+    expect(item.upstreamRequestId).toBe('0764624ba3b793a61422da88db9aeb6d');
+    expect(item.error).toContain('insufficient balance (1008)');
+  });
+
   it('测活请求会写进请求列表，来源标为 probe', async () => {
     const store = new AccountStore();
     seedAccount(store, 'fast');

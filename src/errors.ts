@@ -7,6 +7,8 @@ export class UpstreamError extends Error {
     message: string,
     readonly status?: number,
     readonly rawBody?: string,
+    /** 上游请求 ID —— 排查问题时凭它向上游追查那一次请求。 */
+    readonly requestId?: string,
   ) {
     super(message);
   }

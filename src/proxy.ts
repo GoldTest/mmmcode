@@ -719,6 +719,8 @@ export function createProxyHandler(
               ? 502
               : 502;
       const rawBody = err instanceof UpstreamError ? err.rawBody : undefined;
+      /* 上游 request id 单独存一个字段 —— 排查问题时凭它向上游追查那一次请求。 */
+      const upstreamRequestId = err instanceof UpstreamError ? err.requestId : undefined;
 
       if (!ac.signal.aborted) {
         log(`[反代错误] ${message}`);
@@ -738,6 +740,7 @@ export function createProxyHandler(
         status,
         durationMs: Date.now() - startTime,
         transit: pool?.getRequestTransit(reqId) ?? null,
+        upstreamRequestId: upstreamRequestId ?? null,
         account: pool?.getRequestAccount(reqId) ?? pool?.getLastUsedAccount() ?? null,
         input: inputRecord,
         error: ac.signal.aborted ? '客户端提前断开连接' : message,

@@ -53,6 +53,14 @@ export interface RequestRecord {
    * 排查「为什么上游收到的东西和我发的不一样」时要看这里。
    */
   transit?: RequestTransit | null;
+  /**
+   * 上游请求 ID（MiniMax 网关返回的 `request_id` / `x-request-id`）。
+   *
+   * 为什么单独存一个字段、而不是塞在错误摘要里：过去错误摘要按字符数硬截断，
+   * request_id 正好被切在半截，所有账号看起来「Request ID 都一样」。
+   * 独立成字段后**完整保留**，排查问题时可直接拿它向上游追查那一次请求。
+   */
+  upstreamRequestId?: string | null;
   account?: string | null;
   input?: {
     messages?: Array<{ role: string; content: unknown }>;

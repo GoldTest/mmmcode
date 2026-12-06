@@ -46,6 +46,7 @@ import {
   type MinimaxRegion,
 } from './credential.js';
 import { CredentialError, UpstreamError } from './errors.js';
+import { describeUpstreamError, extractRequestIdFromHeaders } from './upstream-error.js';
 import { MinimaxActivity, renderCheckin, renderCredits } from './activity.js';
 import {
   aggregateAnthropicSseToMessage,
@@ -463,12 +464,20 @@ export function createMmcodeAdapter(opts: MmcodeAdapterOptions = {}): MmcodeAdap
 
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        const detail = `上游 HTTP ${res.status}${text ? `：${text.slice(0, 200)}` : ''}`;
+        /* 失败原因要完整可读 —— 不再按字符硬切（硬切会把上游给的错误描述切掉一半，
+           request_id 也会被切碎）。改为按语义提取：类型 + 描述 + 完整 request_id。 */
+        const info = describeUpstreamError(text, extractRequestIdFromHeaders(res.headers));
+        const detail = `上游 HTTP ${res.status}${info.summary ? `：${info.summary}` : ''}`;
         if (res.status === 401 || res.status === 403 || res.status === 429) {
           pool.reportFailure(account, classifyFailure(res.status), detail);
           lastError =
             res.status === 429
-              ? new UpstreamError(`${detail}（已限流，账号额度已冻结，自动换下一个账号重试）`, res.status, text)
+              ? new UpstreamError(
+                  `${detail}（已限流，账号额度已冻结，自动换下一个账号重试）`,
+                  res.status,
+                  text,
+                  info.requestId,
+                )
               : new CredentialError(
                   `上游鉴权失败（HTTP ${res.status}）—— 账号 [${account.record.name}] 的凭证已被别处登录顶掉` +
                     '：请给该账号重新授权（管理页或 `mmcode login`）',
@@ -476,7 +485,7 @@ export function createMmcodeAdapter(opts: MmcodeAdapterOptions = {}): MmcodeAdap
           continue;
         }
         /* 400 / 5xx 等：不换号，保留上游状态码供反代层回传。 */
-        throw new UpstreamError(detail, res.status, text);
+        throw new UpstreamError(detail, res.status, text, info.requestId);
       }
 
       pool.reportSuccess(account);

@@ -21,6 +21,7 @@ import { getAgentBase, resolveRegion } from './credential.js';
 import type { AccountRecord, ProbeSnapshot, WarmupSnapshot } from './accounts.js';
 import type { AccountPool, PoolAccount } from './pool.js';
 import type { RequestRecord, RequestStore } from './requests.js';
+import { describeUpstreamError, extractRequestIdFromHeaders } from './upstream-error.js';
 
 /** 首字延迟警戒阈值（ms）：超过 20s 标记疑似被限流。 */
 export const PROBE_SUSPECTED_MS = 20_000;
@@ -149,7 +150,10 @@ export async function warmupAccount(
     const durationMs = Date.now() - start;
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      const msg = `预热失败（HTTP ${res.status}${text ? `：${text.slice(0, 120)}` : ''}）`;
+      /* 失败原因要完整可读 —— 不再按字符硬切（硬切会把 request_id 切碎，
+         也会把上游给出的错误描述切掉一半）。改为结构化提取。 */
+      const info = describeUpstreamError(text, extractRequestIdFromHeaders(res.headers));
+      const msg = `预热失败（HTTP ${res.status}${info.summary ? `：${info.summary}` : ''}）`;
       const snap: WarmupSnapshot = { at: Date.now(), durationMs, ok: false, message: msg };
       const patch: Partial<AccountRecord> = { lastWarmup: snap };
       if (res.status === 401 || res.status === 403) {
@@ -177,6 +181,7 @@ export async function warmupAccount(
         account: name,
         input: { model, messages: payload.messages, raw: payload },
         output: { text: text.slice(0, 200) || undefined },
+        upstreamRequestId: info.requestId ?? null,
         error: msg,
       });
       return { account: name, ok: false, durationMs, message: msg };
@@ -362,7 +367,10 @@ export async function probeAccount(
     if (!res.ok) {
       const ttftMs = Date.now() - start;
       const text = await res.text().catch(() => '');
-      const detail = `HTTP ${res.status}${text ? `：${text.slice(0, 120)}` : ''}`;
+      /* 失败原因要完整可读 —— 不再按字符硬切（硬切会把 request_id 切碎，
+         也会把上游给出的错误描述切掉一半）。改为结构化提取。 */
+      const info = describeUpstreamError(text, extractRequestIdFromHeaders(res.headers));
+      const detail = `HTTP ${res.status}${info.summary ? `：${info.summary}` : ''}`;
 
       /* 三种失败对应的账号状态更新不同，但对外只产出「状态 + 说明」——
          先算出来，再统一写请求列表，免得三处各记一遍、字段还可能漂移。 */
@@ -407,6 +415,7 @@ export async function probeAccount(
         account: name,
         input: { model, messages: payload.messages, raw: payload },
         output: { text: text.slice(0, 200) || undefined },
+        upstreamRequestId: info.requestId ?? null,
         error: msg,
       });
 

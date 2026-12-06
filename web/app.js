@@ -351,6 +351,7 @@ function openRequestModal(record) {
       <div>请求端点 <b>${escapeHtml(record.method)} ${escapeHtml(record.path)}</b></div>
       <div>请求模型 <b>${escapeHtml(record.model || '默认')}</b></div>
       <div>调用账号 <b>${escapeHtml(record.account || '自动')}</b></div>
+      <div>上游 Request ID <b>${escapeHtml(record.upstreamRequestId || '—')}</b></div>
       <div>客户端密钥 <b>${escapeHtml(record.keyName || '默认')} (${escapeHtml(record.keyMasked || '—')})</b></div>
       <div>来源 IP <b>${escapeHtml(record.clientIp || '—')}</b></div>
       <div>流式模式 <b>${record.stream ? 'SSE 流式' : '单次返回'}</b></div>
@@ -1537,7 +1538,14 @@ $('#btn-probe-all').addEventListener('click', async (e) => {
         (suspectedCount ? `，疑似限流 ${suspectedCount} 个` : '') +
         (pausedCount ? `，超时暂停 ${pausedCount} 个` : '') +
         (errCount ? `，异常 ${errCount} 个` : '');
-      toast(summary, suspectedCount + pausedCount + errCount > 0 ? 'err' : 'ok');
+      /* 失败原因要让人一眼看到 —— 光说「异常 N 个」等于没说。
+         取第一个失败账号的原因接在摘要后面（同因则不重复），
+         完整逐条原因仍在下面的弹窗里逐条列出。 */
+      const firstFailure = results.find((r) => r.status === 'error' || r.status === 'paused');
+      const reason = firstFailure && firstFailure.message
+        ? ` —— ${firstFailure.message}`
+        : '';
+      toast(summary + reason, suspectedCount + pausedCount + errCount > 0 ? 'err' : 'ok');
 
       /* 状态用文字标签而不是 emoji 图标 —— emoji 在各平台字形不一，
          而且一行里混着彩色图标会盖住真正要读的信息。 */
